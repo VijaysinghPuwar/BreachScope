@@ -1,31 +1,31 @@
-// Draws Space view textures off the main thread, so opening the view never freezes the page.
-// Each request comes back as an ImageBitmap, flipped for WebGL, ready to upload.
+// Draws and samples off the main thread, so the space view never freezes the page.
 
-import { earthTexture, galaxyTexture, planetTexture, saturnRingTexture } from './textures';
-import type { TextureRequest } from './textureSource';
+import { sampleGalaxy } from './galaxy';
+import { planetTexture, saturnRingTexture } from './textures';
+import type { Work } from './work';
 
-async function draw(request: TextureRequest): Promise<OffscreenCanvas> {
-  switch (request.kind) {
-    case 'planet':
-      return planetTexture(request.skin) as OffscreenCanvas;
-    case 'ring':
-      return saturnRingTexture() as OffscreenCanvas;
-    case 'galaxy':
-      return galaxyTexture(request.morph, request.seed) as OffscreenCanvas;
-    case 'earth': {
-      const response = await fetch(request.landUrl);
-      if (!response.ok) throw new Error(`land data ${response.status}`);
-      return earthTexture((await response.json()) as GeoJSON.FeatureCollection) as OffscreenCanvas;
-    }
+async function run(work: Work) {
+  if (work.kind === 'milky-way') {
+    const response = await fetch(work.url);
+    if (!response.ok) throw new Error(`milky way: ${response.status}`);
+    const image = await createImageBitmap(await response.blob());
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    const cloud = sampleGalaxy(data, image.width, work.count);
+    return { result: cloud, transfer: [cloud.position.buffer, cloud.colour.buffer] };
   }
+  const canvas = work.kind === 'ring' ? saturnRingTexture() : planetTexture(work.skin);
+  const bitmap = await createImageBitmap(canvas, { imageOrientation: 'flipY' });
+  return { result: bitmap, transfer: [bitmap] };
 }
 
-self.onmessage = async (event: MessageEvent<{ id: number; request: TextureRequest }>) => {
-  const { id, request } = event.data;
+self.onmessage = async (event: MessageEvent<{ id: number; work: Work }>) => {
+  const { id, work } = event.data;
   try {
-    const canvas = await draw(request);
-    const bitmap = await createImageBitmap(canvas, { imageOrientation: 'flipY' });
-    self.postMessage({ id, bitmap }, { transfer: [bitmap] });
+    const { result, transfer } = await run(work);
+    self.postMessage({ id, result }, { transfer });
   } catch (error) {
     self.postMessage({ id, error: String(error) });
   }

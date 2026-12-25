@@ -1705,7 +1705,19 @@ summary {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: var(--bg-base);
+  animation: space-in 200ms ease-out;
+}
+/* The map is back and can be used at once; the space view only fades over it. */
+.space-screen[data-leaving] {
+  animation: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease-in;
+}
+@keyframes space-in {
+  from {
+    opacity: 0;
+  }
 }
 .space-message {
   display: grid;
@@ -1716,6 +1728,9 @@ summary {
   padding: 24px;
   color: var(--text-secondary);
   text-align: center;
+  background: var(--bg-base);
+  /* A quick download never shows this, so the map stays in view until space is ready. */
+  animation: space-in 200ms 250ms ease-out backwards;
 }
 
 @media (min-width: 768px) and (max-width: 1279px) {
@@ -1891,6 +1906,12 @@ summary {
   }
   .portrait-panel {
     height: 100%;
+  }
+}
+@media (max-width: 767px) and (max-height: 520px) {
+  /* So little height that the credits come up beside the map's buttons. */
+  .map-attribution {
+    max-width: max(50%, calc(100% - 208px));
   }
 }
 @media (prefers-reduced-motion: reduce) {

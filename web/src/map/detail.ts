@@ -219,14 +219,15 @@ export function detailLabels(t: Tokens): LayerSpecification[] {
         'text-letter-spacing': 0.1,
         'text-max-width': 6,
       },
-      paint: { ...paint, 'text-color': '#4a525c' },
+      paint: { ...paint, 'text-color': '#7d93ad' },
     },
     {
       id: 'detail-state-names',
       type: 'symbol',
       source: 'detail',
       'source-layer': 'place',
-      minzoom: 3.5,
+      // Over the pictures they would only crowd the countries and cities.
+      minzoom: 5.5,
       maxzoom: 8,
       filter: ['==', ['get', 'class'], 'state'],
       layout: {
@@ -237,7 +238,7 @@ export function detailLabels(t: Tokens): LayerSpecification[] {
         'text-letter-spacing': 0.12,
         'text-max-width': 8,
       },
-      paint: { ...paint, 'text-color': '#5a626c' },
+      paint: { ...paint, 'text-color': '#74808f' },
     },
     {
       // Biggest cities first; smaller places appear as you zoom in.

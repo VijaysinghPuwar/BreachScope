@@ -107,6 +107,29 @@ export function pointFeatures(events: Observation[]): FeatureCollection {
   );
 }
 
+/** One entry a place: how many records share it, and the most severe of them. */
+export function placeFeatures(events: Observation[]): FeatureCollection {
+  const places = new Map<string, { at: Position; count: number; severity: number }>();
+  for (const event of events) {
+    if (!drawable(event)) continue;
+    const at = event.coordinates!;
+    // About a kilometre: finer than any city location a source can give.
+    const key = `${at[0].toFixed(2)},${at[1].toFixed(2)}`;
+    const place = places.get(key);
+    if (place) {
+      place.count += 1;
+      place.severity = Math.max(place.severity, event.severity);
+    } else places.set(key, { at, count: 1, severity: event.severity });
+  }
+  return collection(
+    [...places.values()].map(({ at, count, severity }) => ({
+      type: 'Feature',
+      properties: { count, severity },
+      geometry: { type: 'Point', coordinates: at },
+    })),
+  );
+}
+
 /** Telemetry from our own sensor: both ends are known, so an arc is honest. */
 export function arcFeatures(events: Observation[]): FeatureCollection {
   return collection(

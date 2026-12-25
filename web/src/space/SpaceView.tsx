@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { ArrowLeft, List, Minus, Pause, Play, Plus, X } from 'lucide-react';
 import { objectById, isFocusable, type SpaceObject } from './data';
-import { SpaceEngine, type FrameInfo, type Palette } from './engine';
+import type { FrameInfo, Palette, SpaceEngine } from './engine';
+import { stage, strike } from './stage';
 import {
   MAX_OUTER,
   SCALES,
-  clampOuter,
   describeView,
   formatDistance,
   formatLightTime,
@@ -16,23 +16,23 @@ import {
   naturalUnit,
   scaleFor,
   scaleIndex,
+  type ScaleId,
 } from './scale';
-import { length, sub } from './astro';
 import { SpaceFallback } from '../components/SpaceFallback';
+import { handover, wheelDecades, type Departure } from '../lib/handover';
 import styles from './SpaceView.module.css';
 
 export interface SpaceViewProps {
   onReturnToEarth(): void;
   reducedMotion: boolean;
+  /** The map is already back; this view is only fading out over it. */
+  leaving: boolean;
 }
 
 /** Decades per key press. */
 const KEY_STEP = 0.2;
-/** Decades per pixel of wheel movement. A mouse notch (100 px) moves a fifth of a decade. */
-const WHEEL_STEP = 0.002;
-/** Zooming in this far past the closest view of Earth hands back to the globe. */
-const RETURN_OVERSHOOT = 0.6;
-const FLIGHT_MS = 1_800;
+/** Lists that scroll by themselves keep the wheel. */
+const SCROLLS = 'ul, select, section';
 
 const PLANET_BAR = [
   'sun',
@@ -63,6 +63,21 @@ const MEASURE_TEXT: Record<SpaceObject['measure'], string> = {
   comoving: 'Comoving distance: where the object is today, after cosmic expansion.',
 };
 
+/** What is measured and what is a drawing, at each scale. */
+const CAPTIONS: Record<ScaleId, string> = {
+  'earth-moon':
+    'Real positions, sunlight and stars for this date. Surfaces are maps made from spacecraft pictures; Europa, Titan and the moons of Mars are drawn.',
+  'solar-system': 'Real positions for this date. Belts show where small bodies are, not each one.',
+  'nearby-stars':
+    'The 8,920 stars the eye can see from Earth, at their measured distances where known.',
+  'milky-way':
+    'The shape is an artist\u2019s impression by NASA and ESO, made from surveys. Nobody has photographed it from outside.',
+  galaxies:
+    'Real directions, distances and photographs. Small galaxies are enlarged to be visible.',
+  universe:
+    '27,000 galaxies and quasars measured by the Sloan survey, redder with distance. Empty wedges are sky it has not covered.',
+};
+
 const dateFormat = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
   month: 'short',
@@ -77,13 +92,13 @@ function readPalette(element: Element): Palette {
   const style = getComputedStyle(element);
   const token = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
   return {
-    bg: token('--bg-base', '#0e1013'),
-    primary: token('--text-primary', '#e4e6e9'),
-    secondary: token('--text-secondary', '#a2a8b0'),
-    tertiary: token('--text-tertiary', '#888f97'),
-    accent: token('--accent', '#8ea4c2'),
-    borderDefault: token('--border-default', '#2e343b'),
-    borderStrong: token('--border-strong', '#5f6a78'),
+    bg: token('--bg-base', '#070a0f'),
+    primary: token('--text-primary', '#e9edf3'),
+    secondary: token('--text-secondary', '#a9b3c0'),
+    tertiary: token('--text-tertiary', '#8895a5'),
+    accent: token('--accent', '#8cb9f4'),
+    borderDefault: token('--border-default', '#293544'),
+    borderStrong: token('--border-strong', '#5b6b80'),
     font: token('--font-sans', 'system-ui, sans-serif'),
   };
 }
@@ -97,23 +112,31 @@ function canUseWebGL(): boolean {
   }
 }
 
-interface Flight {
-  start: number;
-  fromOuter: number;
-  toOuter: number;
-  /** Extra decades to pull back mid-flight so the trip is visible. */
-  lift: number;
+const EARTH = objectById.get('earth')!;
+
+/** Tells the engine which parts of the view the controls and the open card cover. */
+function arrange(engine: SpaceEngine, root: HTMLElement) {
+  const box = (element: Element) => element.getBoundingClientRect();
+  engine.setPanels([...root.querySelectorAll('[data-panel]')].map(box));
+  const card = root.querySelector('[data-card]');
+  const header = root.querySelector('[data-header]');
+  // On a phone the card spans the width, so the view moves into the room above it.
+  const spans = card && box(card).width > root.clientWidth * 0.7;
+  const middle = spans && header ? (box(header).bottom + box(card).top) / 2 : root.clientHeight / 2;
+  engine.setShift(middle - root.clientHeight / 2);
 }
 
-export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewProps) {
+export default function SpaceView({ onReturnToEarth, reducedMotion, leaving }: SpaceViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<SpaceEngine | null>(null);
 
   const [webgl, setWebgl] = useState(canUseWebGL);
+  /** Counts restarts after the browser took the graphics context away. */
+  const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
-  const [outer, setOuter] = useState(homeOuterFor(objectById.get('earth')!));
+  const [outer, setOuter] = useState(homeOuterFor(EARTH));
   const [focusId, setFocusId] = useState('earth');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inView, setInView] = useState<string[]>([]);
@@ -123,252 +146,183 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
   const [shownDate, setShownDate] = useState(() => new Date());
   const [sunDistance, setSunDistance] = useState(0);
 
-  const target = useRef(outer);
-  const current = useRef(outer);
-  const flight = useRef<Flight | null>(null);
-  const overshoot = useRef(0);
-  const focusRef = useRef(focusId);
-  const speedRef = useRef(0);
-  const lastTick = useRef(0);
-  const lastFrame = useRef(0);
-  const dateShownAt = useRef(0);
-  const reducedRef = useRef(reducedMotion);
-  const returnRef = useRef(onReturnToEarth);
+  const latest = useRef({ reducedMotion, onReturnToEarth, leaving });
+  /** Kept, because React runs effects twice in development. */
+  const departure = useRef<Departure | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const pinchDistance = useRef(0);
   const downAt = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
-    reducedRef.current = reducedMotion;
-    returnRef.current = onReturnToEarth;
+    latest.current = { reducedMotion, onReturnToEarth, leaving };
     engineRef.current?.setReducedMotion(reducedMotion);
   });
 
-  /** Positive `decades` zooms out. */
-  const zoomBy = useCallback((decades: number) => {
-    const engine = engineRef.current;
-    if (!engine || flight.current) return;
-    const floor = minOuterFor(objectById.get(focusRef.current)!);
-    if (decades < 0 && target.current <= floor + 1e-6) {
-      if (focusRef.current !== 'earth') return;
-      overshoot.current -= decades;
-      if (overshoot.current >= RETURN_OVERSHOOT) {
-        overshoot.current = 0;
-        returnRef.current();
-      }
-      return;
-    }
-    overshoot.current = 0;
-    target.current = clampOuter(target.current + decades, floor);
-    engine.requestRender();
-  }, []);
-  // One engine per mount. Everything it allocates on the GPU is freed on unmount.
-  useEffect(() => {
-    const stage = stageRef.current;
+  // The engine outlives this component, so coming back is instant. It draws its
+  // first frame here, before the page is painted, so there is never an empty one.
+  useLayoutEffect(() => {
+    const host = stageRef.current;
     const overlay = overlayRef.current;
     const root = rootRef.current;
-    if (!stage || !overlay || !root) return;
+    if (!host || !overlay || !root) return;
     root.focus({ preventScroll: true }); // so Escape and the arrows work at once
-    let engine: SpaceEngine;
-    const tick = (now: number) => {
-      const eng = engineRef.current;
-      if (!eng) return false;
-      let busy = false;
-      const trip = flight.current;
-      if (trip) {
-        const t = reducedRef.current ? 1 : Math.min(1, (now - trip.start) / FLIGHT_MS);
-        eng.flightT = t;
-        current.current =
-          trip.fromOuter + (trip.toOuter - trip.fromOuter) * t + trip.lift * Math.sin(Math.PI * t);
-        if (t >= 1) {
-          flight.current = null;
-          eng.flightFrom = null;
-          current.current = target.current = trip.toOuter;
-        } else busy = true;
-      } else {
-        const gap = target.current - current.current;
-        if (reducedRef.current || Math.abs(gap) < 0.002) current.current = target.current;
-        else {
-          // Time-based easing: the same 120 ms time constant on fast and slow devices.
-          const dt = lastFrame.current ? Math.min(200, now - lastFrame.current) : 16;
-          current.current += gap * (1 - Math.exp(-dt / 120));
-          busy = true;
-        }
-      }
-      eng.outer = current.current;
-      lastFrame.current = busy ? now : 0;
-      if (speedRef.current) {
-        const elapsed = lastTick.current ? Math.min(250, now - lastTick.current) : 0;
-        eng.date = new Date(eng.date.getTime() + (elapsed / 1000) * speedRef.current * 86_400_000);
-        lastTick.current = now;
-        if (now - dateShownAt.current > 200) {
-          dateShownAt.current = now;
-          setShownDate(eng.date);
-        }
-        busy = true;
-      }
-      return busy;
-    };
     const onFrame = (info: FrameInfo) => {
-      setOuter((previous) =>
-        Math.abs(previous - info.outer) > 0.004 || scaleFor(previous) !== scaleFor(info.outer)
-          ? info.outer
-          : previous,
-      );
+      setOuter(info.outer);
+      setShownDate(info.date);
+      setSelectedId(info.selectedId);
       const ids = [...new Set(info.spots.map((spot) => spot.id))];
       const names = info.spots.filter((spot) => spot.labelled).map((spot) => spot.id);
       setInView((previous) => (previous.join() === ids.join() ? previous : ids));
       setLabelled((previous) => (previous.join() === names.join() ? previous : names));
-      const eng = engineRef.current;
-      const chosen = eng?.selectedId ? objectById.get(eng.selectedId) : undefined;
+      const chosen = info.selectedId ? objectById.get(info.selectedId) : undefined;
       const fromSun =
-        eng && chosen && (chosen.placement.type === 'kepler' || chosen.id === 'earth')
-          ? eng.distanceBetween(chosen.id, 'sun')
+        chosen && (chosen.placement.type === 'kepler' || chosen.id === 'earth')
+          ? (engineRef.current?.distanceBetween(chosen.id, 'sun') ?? 0)
           : 0;
       setSunDistance((previous) => (Math.abs(previous - fromSun) > 1e6 ? fromSun : previous));
-      if (info.selectionGone && eng?.selectedId) {
-        eng.selectedId = null;
-        setSelectedId(null);
-      }
       setReady(true);
     };
+    let engine: SpaceEngine;
     try {
-      engine = new SpaceEngine(
-        stage,
+      engine = engineRef.current = stage();
+      engine.resize(root.clientWidth, root.clientHeight, window.devicePixelRatio || 1);
+      engine.enter({
+        host,
         overlay,
-        {
-          palette: readPalette(root),
-          outer: current.current,
-          date: new Date(),
-          reducedMotion: reducedRef.current,
+        palette: readPalette(root),
+        reducedMotion: latest.current.reducedMotion,
+        departure: (departure.current ??= handover.take()),
+        hooks: {
+          onFrame,
+          onReturn(landing) {
+            handover.land(landing);
+            latest.current.onReturnToEarth();
+          },
+          onLost() {
+            strike();
+            engineRef.current = departure.current = null;
+            setFocusId('earth');
+            setSpeed(0);
+            // Twice is bad luck. More often than that, this device cannot do it.
+            setAttempt((count) => count + 1);
+          },
         },
-        { tick, onFrame },
-      );
+      });
+      // The overlay is new each time and takes its size from the engine.
+      engine.resize(root.clientWidth, root.clientHeight, window.devicePixelRatio || 1);
+      engine.requestRender();
     } catch (error) {
       console.error('Space view could not start WebGL.', error);
+      strike();
       // Deferred so the fallback renders after this effect, not during it.
       queueMicrotask(() => setWebgl(false));
       return;
     }
-    engineRef.current = engine;
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      engine.resize(
-        entry.contentRect.width,
-        entry.contentRect.height,
-        window.devicePixelRatio || 1,
-      );
+    const observer = new ResizeObserver(() => {
+      engine.resize(root.clientWidth, root.clientHeight, window.devicePixelRatio || 1);
+      arrange(engine, root);
+      engine.requestRender();
     });
     observer.observe(root);
+
+    // On the window, because a wheel or a pinch that began over the map keeps
+    // sending its events there after this view has covered it.
     const onWheel = (event: WheelEvent) => {
+      if ((event.target as Element).closest?.(SCROLLS)) return;
+      const near = Math.max(0, Math.min(1, 9.4 - engine.destination));
+      const decades = wheelDecades(event, near);
+      if (latest.current.leaving) {
+        if (!root.contains(event.target as Node)) return;
+        event.preventDefault();
+        handover.scroll(decades);
+        return;
+      }
       event.preventDefault();
-      const pixels = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
-      zoomBy(pixels * WHEEL_STEP);
+      event.stopPropagation();
+      engine.zoomBy(decades);
     };
-    stage.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    const spread = () => {
+      const [a, b] = [...pointers.current.values()];
+      return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+    };
+    const onMove = (event: globalThis.PointerEvent) => {
+      const held = pointers.current;
+      if (latest.current.leaving) return;
+      // A finger that was already down when this view took over from the map.
+      if (!held.has(event.pointerId) && event.pointerType !== 'touch') return;
+      if (!held.has(event.pointerId)) {
+        held.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        return;
+      }
+      const before = spread();
+      const last = held.get(event.pointerId)!;
+      held.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (held.size === 1) engine.drag(event.clientX - last.x, event.clientY - last.y);
+      else if (held.size === 2) {
+        const after = spread();
+        // Spreading two fingers by 10x zooms in by two decades.
+        if (before > 0 && after > 0) engine.zoomBy(-2 * Math.log10(after / before));
+      }
+    };
+    const onEnd = (event: globalThis.PointerEvent) => {
+      if (!pointers.current.delete(event.pointerId)) return;
+      if (pointers.current.size === 0) engine.release();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
     return () => {
-      stage.removeEventListener('wheel', onWheel);
+      window.removeEventListener('wheel', onWheel, { capture: true });
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
       observer.disconnect();
-      engine.dispose();
+      engine.leave();
       engineRef.current = null;
     };
-  }, [zoomBy]);
+  }, [attempt]);
 
   const focus = objectById.get(focusId)!;
-  const minOuter = minOuterFor(focus);
+  const scale = scaleFor(outer);
+  // Labels keep clear of the controls, wherever those are now.
+  useEffect(() => {
+    if (rootRef.current && engineRef.current) arrange(engineRef.current, rootRef.current);
+  }, [scale.id, focusId, listOpen, selectedId]);
 
-  const jumpTo = useCallback((outerValue: number) => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    overshoot.current = 0;
-    target.current = clampOuter(outerValue, minOuterFor(objectById.get(focusRef.current)!));
-    engine.requestRender();
-  }, []);
-
+  const zoomBy = (decades: number) => engineRef.current?.zoomBy(decades);
+  const jumpTo = (value: number) => engineRef.current?.jumpTo(value);
+  const goHome = () => {
+    if (engineRef.current) engineRef.current.goHome();
+    else onReturnToEarth();
+  };
   const flyTo = useCallback((id: string) => {
-    const engine = engineRef.current;
     const object = objectById.get(id);
-    if (!engine || !object || !isFocusable(object)) return;
-    const from = engine.currentTarget();
-    const to = engine.positionOf(id) ?? from;
-    const toOuter = homeOuterFor(object);
-    const fromOuter = current.current;
-    const lift = Math.max(
-      0,
-      Math.log10(length(sub(to, from)) + 1) + 0.3 - Math.max(fromOuter, toOuter),
-    );
-    focusRef.current = id;
-    engine.focusId = id;
-    engine.flightFrom = from;
-    engine.flightT = 0;
-    flight.current = { start: performance.now(), fromOuter, toOuter, lift };
+    if (!object || !isFocusable(object)) return;
     setFocusId(id);
-    setSelectedId(id);
-    engine.selectedId = id;
-    engine.requestRender();
+    engineRef.current?.flyTo(id);
   }, []);
-
   const select = useCallback((id: string | null) => {
     setSelectedId(id);
-    const engine = engineRef.current;
-    if (engine) {
-      engine.selectedId = id;
-      engine.requestRender();
-    }
+    engineRef.current?.select(id);
   }, []);
-
   const setTimeSpeed = (days: number) => {
-    speedRef.current = days;
-    lastTick.current = 0;
     setSpeed(days);
-    engineRef.current?.requestRender();
+    engineRef.current?.setSpeed(days);
   };
 
-  const resetTime = () => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    engine.date = new Date();
-    setShownDate(engine.date);
-    engine.requestRender();
-  };
-
+  // The rest of a drag or pinch is followed on the window, above.
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     downAt.current = pointers.current.size === 1 ? { x: event.clientX, y: event.clientY } : null;
-    if (pointers.current.size === 2) {
-      const [a, b] = [...pointers.current.values()];
-      pinchDistance.current = Math.hypot(a!.x - b!.x, a!.y - b!.y);
-    }
   };
-
-  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (!pointers.current.has(event.pointerId)) return;
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (pointers.current.size !== 2) return;
-    const [a, b] = [...pointers.current.values()];
-    const distance = Math.hypot(a!.x - b!.x, a!.y - b!.y);
-    if (pinchDistance.current > 0 && distance > 0) {
-      // Spreading two fingers by 10x zooms in by two decades.
-      zoomBy(-2 * Math.log10(distance / pinchDistance.current));
-    }
-    pinchDistance.current = distance;
-  };
-
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
     const start = downAt.current;
-    const wasTap =
-      pointers.current.size === 1 &&
-      start !== null &&
-      Math.hypot(event.clientX - start.x, event.clientY - start.y) < 6;
-    pointers.current.delete(event.pointerId);
-    if (pointers.current.size < 2) pinchDistance.current = 0;
-    if (pointers.current.size === 0) downAt.current = null;
-    if (!wasTap || event.type !== 'pointerup') return;
+    downAt.current = null;
+    if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 6) return;
     const rect = event.currentTarget.getBoundingClientRect();
     select(engineRef.current?.pick(event.clientX - rect.left, event.clientY - rect.top) ?? null);
   };
 
-  const scale = scaleFor(outer);
   const index = scaleIndex(outer);
   const scaleName = index === 0 ? localScaleName(focus) : scale.name;
 
@@ -379,28 +333,28 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
       const turn: Record<string, [number, number]> = {
         ArrowLeft: [-10, 0],
         ArrowRight: [10, 0],
-        ArrowUp: [0, -6],
-        ArrowDown: [0, 6],
+        ArrowUp: [0, 6],
+        ArrowDown: [0, -6],
       };
       const [dTheta, dPhi] = turn[event.key] ?? [0, 0];
-      engine?.orbitBy(dTheta, dPhi);
+      engine?.turn(dTheta, dPhi);
     } else if (['+', '=', 'ArrowUp'].includes(event.key)) zoomBy(-KEY_STEP);
     else if (['-', '_', 'ArrowDown'].includes(event.key)) zoomBy(KEY_STEP);
-    else if (event.key === 'ArrowLeft') engine?.orbitBy(-10, 0);
-    else if (event.key === 'ArrowRight') engine?.orbitBy(10, 0);
+    else if (event.key === 'ArrowLeft') engine?.turn(-10, 0);
+    else if (event.key === 'ArrowRight') engine?.turn(10, 0);
     // Scale steps read where the zoom is heading, not the last render, so quick repeated
     // presses each move one more scale.
     else if (event.key === 'PageUp') {
-      const at = scaleIndex(target.current);
+      const at = scaleIndex(engine?.destination ?? outer);
       jumpTo(at <= 1 ? homeOuterFor(focus) : SCALES[at - 1]!.home);
     } else if (event.key === 'PageDown') {
-      const at = scaleIndex(target.current);
+      const at = scaleIndex(engine?.destination ?? outer);
       jumpTo(SCALES[Math.min(SCALES.length - 1, at + 1)]!.home);
     } else if (event.key === 'Home') jumpTo(homeOuterFor(focus));
     else if (event.key === 'End') jumpTo(MAX_OUTER - 0.4);
     else if (event.key === 'Escape') {
       if (selectedId) select(null);
-      else onReturnToEarth();
+      else goHome();
     } else return;
     event.preventDefault();
   };
@@ -414,7 +368,7 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
     .sort((a, b) => a.distanceM - b.distanceM);
 
   // Its controls would do nothing, so only the way back is offered.
-  if (!webgl)
+  if (!webgl || attempt > 2)
     return (
       <SpaceFallback
         onBack={onReturnToEarth}
@@ -435,6 +389,8 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
       data-outer={outer.toFixed(2)}
       data-focus={focusId}
       data-ready={ready ? 'true' : 'false'}
+      data-leaving={leaving || undefined}
+      data-reading={selected ? '' : undefined}
     >
       <div
         ref={stageRef}
@@ -442,13 +398,11 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
         role="img"
         aria-label={ariaLabel}
         onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
       />
       <canvas ref={overlayRef} className={styles.overlay} aria-hidden="true" />
 
-      <div className={styles.header}>
+      <div className={styles.header} data-panel data-header>
         <h2 className={styles.title}>{scaleName}</h2>
         <p className={styles.definition} aria-live="polite">
           <span className={styles.srOnly}>{scaleName}: </span>
@@ -473,12 +427,12 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
         </nav>
       </div>
 
-      <div className={styles.toolbar}>
+      <div className={styles.toolbar} data-panel>
         <button
           type="button"
           className={styles.iconButton}
           aria-label="Zoom in"
-          disabled={outer <= minOuter + 0.01 && focusId !== 'earth'}
+          disabled={focusId !== 'earth' && outer <= minOuterFor(focus) + 0.01}
           onClick={() => zoomBy(-KEY_STEP * 2)}
         >
           <Plus aria-hidden="true" />
@@ -492,13 +446,13 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
         >
           <Minus aria-hidden="true" />
         </button>
-        <button type="button" className={styles.button} onClick={onReturnToEarth}>
+        <button type="button" className={styles.button} onClick={goHome}>
           <ArrowLeft aria-hidden="true" />
           <span>Back to map</span>
         </button>
       </div>
 
-      <div className={styles.side}>
+      <div className={styles.side} data-panel>
         <button
           type="button"
           className={styles.button}
@@ -543,7 +497,7 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
       </div>
 
       <div className={styles.footer}>
-        <nav aria-label="Fly to" className={styles.planets}>
+        <nav aria-label="Fly to" className={styles.planets} data-panel>
           {PLANET_BAR.map((id) => (
             <button
               key={id}
@@ -556,7 +510,7 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
             </button>
           ))}
         </nav>
-        <div className={styles.timebar}>
+        <div className={styles.timebar} data-panel>
           <button
             type="button"
             className={styles.iconButton}
@@ -578,13 +532,16 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
           <time className={styles.date} dateTime={shownDate.toISOString()}>
             {dateFormat.format(shownDate)}
           </time>
-          <button type="button" className={styles.button} onClick={resetTime}>
+          <button
+            type="button"
+            className={styles.button}
+            onClick={() => engineRef.current?.resetTime()}
+          >
             Now
           </button>
         </div>
-        <p className={styles.caption}>
-          Planets, the Moon, stars and galaxies are at their real positions for this date. Moons of
-          other planets, galaxy shapes, belts and the Milky Way&apos;s spiral are illustrative.
+        <p className={styles.caption} data-panel>
+          {CAPTIONS[scale.id]}
         </p>
         <p className={styles.hint}>
           Drag to turn, scroll or pinch to zoom. Click anything for details.
@@ -619,7 +576,7 @@ function DetailCard({
   const from =
     object.from === 'Sun' || object.from === 'Earth' ? `the ${object.from}` : object.from;
   return (
-    <section className={styles.card} aria-label={`${object.name} details`}>
+    <section className={styles.card} aria-label={`${object.name} details`} data-card>
       <header className={styles.cardHeader}>
         <h3>{object.name}</h3>
         <button

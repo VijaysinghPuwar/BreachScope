@@ -12,6 +12,7 @@ import {
 import { classCodes, type LiveSource } from '../data/live';
 import type { LiveError } from '../lib/api';
 import { isVerified } from '../lib/describe';
+import { pictureCredits } from '../data/credits';
 import { relativeTime, sourceState } from '../lib/live';
 import { rawRecordUrl } from '../lib/location';
 import { Banner, Button, Chip, EmptyState, SegmentedControl, Skeleton } from './ui';
@@ -171,6 +172,19 @@ function About() {
           cells: [source, use, licence, url ? <External href={url}>{site}</External> : 'None'],
         }))}
       />
+      <h3>Pictures of the Earth and space</h3>
+      <DataTable
+        caption="Pictures of the Earth and space"
+        columns={['Source', 'Used for', 'Licence', 'Link']}
+        rows={pictureCredits.map(([source, use, licence, site, url]) => ({
+          key: source,
+          cells: [source, use, licence, <External href={url}>{site}</External>],
+        }))}
+      />
+      <p>
+        We made these smaller and adjusted their brightness and colour. Europa, Titan, Phobos,
+        Deimos and Saturn’s rings are drawn by our own code.
+      </p>
       <p>
         This is a non-commercial project, and several of these licences require that. The code is on{' '}
         <External href="https://github.com/VijaysinghPuwar/BreachScope">GitHub</External>.

@@ -57,7 +57,9 @@ for (const [width, height] of sizes)
       const box = (await canvas.boundingBox())!;
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       for (let step = 0; step < 8; step++) await page.mouse.wheel(0, 500);
-      await expect(view).toHaveAttribute('data-scale', /nearby-stars|milky-way/, SLOW);
+      // Eight decades on from 10.85. Checked at rest: passing through is not enough.
+      await expect(view).toHaveAttribute('data-outer', '18.85', SLOW);
+      await expect(view).toHaveAttribute('data-scale', /nearby-stars|milky-way/);
 
       await view.focus();
       await page.keyboard.press('End');
@@ -112,6 +114,37 @@ test('reduced motion jumps straight to the target', async ({ page }) => {
   await view.focus();
   await page.keyboard.press('End');
   await expect(view).toHaveAttribute('data-outer', '27.20');
+});
+
+test('a lost graphics context starts again', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const view = await openSpace(page, []);
+  const drawn = view.locator('[role="img"] canvas');
+  const first = (await drawn.elementHandle())!;
+  await first.evaluate((canvas: HTMLCanvasElement) =>
+    canvas.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext(),
+  );
+  // A new canvas with a working context takes its place, and the controls still work.
+  await expect.poll(() => drawn.evaluate((canvas, old) => canvas !== old, first), SLOW).toBe(true);
+  expect(
+    await drawn.evaluate((canvas: HTMLCanvasElement) =>
+      canvas.getContext('webgl2')!.isContextLost(),
+    ),
+  ).toBe(false);
+  await view.focus();
+  await page.keyboard.press('End');
+  await expect(view).toHaveAttribute('data-scale', 'universe', SLOW);
+});
+
+test('nearby galaxies include Andromeda, beside our own', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const view = await openSpace(page, []);
+  await view.focus();
+  for (let scale = 0; scale < 4; scale++) await page.keyboard.press('PageDown');
+  await expect(view).toHaveAttribute('data-scale', 'galaxies', SLOW);
+  await page.getByRole('button', { name: /In view/ }).click();
+  await expect(page.getByRole('button', { name: /Andromeda \(M31\)/ })).toBeVisible();
 });
 
 test('Escape returns to the globe', async ({ page }) => {

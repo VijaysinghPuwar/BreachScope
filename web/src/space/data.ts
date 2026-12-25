@@ -7,7 +7,6 @@
 // Galaxy shapes, sizes and tilts are illustrative.
 
 import type { KeplerElements } from './astro';
-import type { GalaxyMorph, PlanetSkin } from './textures';
 
 /** IAU 2012 Resolution B2: the astronomical unit is exactly 149,597,870,700 m. */
 export const M_PER_AU = 149_597_870_700;
@@ -75,10 +74,10 @@ export interface SpaceObject {
   radiusKm?: number;
   /** North pole J2000 RA and Dec in degrees (IAU WGCCRE 2015). */
   pole?: [number, number];
-  skin?: PlanetSkin;
+  /** Its picture: a file in assets/, or a name textures.ts can draw. */
+  skin?: string;
   rings?: boolean;
   color?: string;
-  morph?: GalaxyMorph;
   /** Illustrative diameter for drawing galaxies and clusters. */
   sizeLy?: number;
 }
@@ -220,7 +219,7 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     placement: { type: 'earth' },
     radiusKm: 6_371.0,
     pole: [0, 90],
-    skin: 'earth-clouds',
+    skin: 'earth',
     note: 'Turned to the real time of day for the shown date. Land from Natural Earth.',
     source: `${NASA_FACTS} (149.6 million km, radius 6,371 km); ${JPL} (Earth-Moon barycentre)`,
   },
@@ -683,7 +682,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '18 55 19.0', dec: '-30 32 43' },
-    morph: 'dwarf',
     sizeLy: 10_000,
     note: 'A small satellite galaxy being pulled apart by the Milky Way.',
     source: 'Vasiliev and Belokurov 2020, MNRAS 497, 4162 (26.5 kpc); SIMBAD (position)',
@@ -696,7 +694,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '05 23 35', dec: '-69 45 22' },
-    morph: 'irregular',
     sizeLy: 14_000,
     note: 'The largest satellite galaxy of the Milky Way.',
     source: 'Pietrzynski et al. 2019, Nature 567, 200 (49.59 kpc); NED (position)',
@@ -709,7 +706,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '00 52 38.0', dec: '-72 48 01' },
-    morph: 'irregular',
     sizeLy: 7_000,
     note: 'Satellite galaxy, visible to the naked eye from the southern hemisphere.',
     source: 'Graczyk et al. 2020, ApJ 904, 13 (62.44 kpc); NED (position)',
@@ -722,7 +718,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '19 44 56', dec: '-14 47 51.3' },
-    morph: 'irregular',
     sizeLy: 7_000,
     note: 'Irregular dwarf galaxy in the Local Group (NGC 6822).',
     source: "NASA Hubble, Barnard's Galaxy (about 1.6 million light-years); NED (position)",
@@ -735,7 +730,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '00 42 44.3', dec: '+41 16 09' },
-    morph: 'spiral',
     sizeLy: 150_000,
     note: 'The largest galaxy in the Local Group. It will merge with the Milky Way.',
     source: 'NASA, Andromeda Galaxy (2.5 million light-years); NED (position)',
@@ -748,7 +742,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '01 33 50.9', dec: '+30 39 37' },
-    morph: 'spiral',
     sizeLy: 60_000,
     note: 'Third largest galaxy in the Local Group.',
     source: 'NASA Hubble, Triangulum Galaxy (2.73 million light-years); NED (position)',
@@ -761,7 +754,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '00 47 33', dec: '-25 17 18' },
-    morph: 'barred',
     sizeLy: 90_000,
     note: 'A starburst galaxy, forming stars quickly (NGC 253).',
     source: 'NASA, Sculptor Galaxy (11.4 million light-years); NED (position)',
@@ -774,7 +766,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '09 55 33.2', dec: '+69 03 55' },
-    morph: 'spiral',
     sizeLy: 90_000,
     note: 'Grand design spiral, paired with M82.',
     source: 'NASA Hubble, M81 (11.6 million light-years); NED (position)',
@@ -787,7 +778,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '09 55 52.2', dec: '+69 40 47' },
-    morph: 'edge-on',
     sizeLy: 40_000,
     note: 'Starburst galaxy stirred up by its neighbour M81.',
     source: 'NASA Hubble, M82 (12 million light-years); NED (position)',
@@ -800,7 +790,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '13 25 27.6', dec: '-43 01 09' },
-    morph: 'dust-lane',
     sizeLy: 60_000,
     note: 'Nearby radio galaxy with jets from its central black hole.',
     source: 'NASA Chandra, Centaurus A (about 12 million light-years); NED (position)',
@@ -813,7 +802,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '14 03 12.6', dec: '+54 20 57' },
-    morph: 'spiral',
     sizeLy: 170_000,
     note: 'Face-on spiral nearly twice the width of the Milky Way.',
     source: 'NASA Hubble Messier catalog, M101 (25 million light-years); NED (position)',
@@ -826,7 +814,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '12 39 59.4', dec: '-11 37 23' },
-    morph: 'dust-lane',
     sizeLy: 50_000,
     note: 'Edge-on galaxy with a bright core and dust lane.',
     source: 'NASA Hubble, M104 (28 million light-years); NED (position)',
@@ -839,7 +826,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '13 29 52.7', dec: '+47 11 43' },
-    morph: 'spiral',
     sizeLy: 76_000,
     note: 'Spiral galaxy interacting with a smaller companion.',
     source: 'NASA Hubble, M51 (31 million light-years); NED (position)',
@@ -852,7 +838,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '12 30 49.4', dec: '+12 23 28' },
-    morph: 'elliptical',
     sizeLy: 120_000,
     note: 'Giant elliptical at the heart of the Virgo Cluster. Its black hole was imaged in 2019.',
     source: 'NASA, Messier 87 (53.5 million light-years); NED (position)',
@@ -865,7 +850,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '03 19 41', dec: '-19 24 41' },
-    morph: 'barred',
     sizeLy: 110_000,
     note: 'Textbook barred spiral galaxy.',
     source: 'NASA Hubble, NGC 1300 (61 million light-years); NED (position)',
@@ -878,7 +862,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'proper',
     placement: { type: 'sky', ra: '12 59 49', dec: '+27 58 50' },
-    morph: 'elliptical',
     sizeLy: 20e6,
     note: 'More than 1,000 galaxies. Early evidence for dark matter came from here. Dots show the spread.',
     source: 'NASA Hubble, Coma Cluster (321 million light-years); NED (position)',
@@ -891,7 +874,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'light-travel',
     placement: { type: 'sky', ra: '13 11 30', dec: '-01 20 00' },
-    morph: 'elliptical',
     sizeLy: 10e6,
     note: 'Massive cluster that bends light from galaxies behind it (gravitational lens).',
     source: 'NASA Hubble, Abell 1689 (2.2 billion light-years, light travel); NED (position)',
@@ -916,7 +898,6 @@ export const SPACE_OBJECTS: readonly SpaceObject[] = [
     from: 'Sun',
     measure: 'comoving',
     placement: { type: 'sky', ra: '12 36 25.46', dec: '+62 14 31.4' },
-    morph: 'dwarf',
     sizeLy: 2_000,
     note: 'One of the most distant galaxies known. Its light left it 13.4 billion years ago.',
     source: 'NASA Hubble 2016, GN-z11 (32 billion light-years, comoving); NED (position)',

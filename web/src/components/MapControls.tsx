@@ -59,7 +59,13 @@ export function MapControls({
   offered: DataClass[];
 }) {
   // Fetches the 3D code only when someone is about to use it.
-  const prepareSpace = () => void import('../space/SpaceView').catch(() => {});
+  const prepareSpace = () => {
+    void import('../space/SpaceView').catch(() => {});
+    import('../space/stage').then(
+      (stage) => stage.warm(),
+      () => {},
+    );
+  };
   return (
     <div className="map-controls" role="group" aria-label="Map controls">
       <div className="map-controls-top">

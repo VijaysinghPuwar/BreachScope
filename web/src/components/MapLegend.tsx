@@ -23,6 +23,10 @@ export function LegendContent({ honeypot }: { honeypot: boolean }) {
           <dd>A reported address, at its approximate city</dd>
         </div>
         <div>
+          <dt>Glow and beam</dt>
+          <dd>Larger and taller where more records share a city</dd>
+        </div>
+        <div>
           <dt>Shaded country</dt>
           <dd>Only the country is known</dd>
         </div>
@@ -32,6 +36,10 @@ export function LegendContent({ honeypot }: { honeypot: boolean }) {
             <dd>An attack on our own sensor</dd>
           </div>
         )}
+        <div>
+          <dt>Day and night</dt>
+          <dd>Where the Sun is up at the shown time. City lights are from 2016</dd>
+        </div>
         <div>
           <dt>Not on the map</dt>
           <dd>Exploited CVEs, breaches and country pairs</dd>

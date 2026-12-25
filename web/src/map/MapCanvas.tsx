@@ -13,12 +13,22 @@ import type { FeatureCollection } from 'geojson';
 import { eventTime, sensor, severityLabels, type Observation } from '../data/events';
 import { subject } from '../lib/describe';
 import { relativeTime } from '../lib/live';
-import { arcFeatures, clipToHemisphere, focusFeatures, pointFeatures } from '../lib/geometry';
+import {
+  arcFeatures,
+  clipToHemisphere,
+  focusFeatures,
+  placeFeatures,
+  pointFeatures,
+} from '../lib/geometry';
 import { useSample } from '../lib/api';
 import { countryCodes, countryOnly, locationLabel } from '../lib/location';
+import type { Place } from '../earth/renderer';
 import { ArcFlow } from './arcFlow';
 import { Arrivals } from './arrivals';
-import { homeView, MIN_ZOOM, type View } from './camera';
+import { homeView, type View } from './camera';
+import { EarthLayer } from './earthLayer';
+import { Exit } from './exit';
+import { placesOf } from './places';
 import { newestFirst, recordsAt } from './pick';
 import { mapStyle } from './style';
 import type { Layers, MapActions, Pick, Projection } from './types';
@@ -44,6 +54,8 @@ interface Props {
   fallback: ReactNode;
   summary: string;
   now: number;
+  /** The replayed moment, or null while live. The Sun stands where it stood then. */
+  moment: number | null;
 }
 
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] };
@@ -84,7 +96,10 @@ export default function MapCanvas(props: Props) {
   });
   const arcs = useRef<FeatureCollection>(empty);
   const flow = useRef<ArcFlow | null>(null);
+  const earth = useRef<EarthLayer | null>(null);
+  const places = useRef<Place[]>([]);
   const arrivals = useRef<Arrivals | null>(null);
+  const exit = useRef<Exit | null>(null);
   /** Back to the home view, unless the visitor has moved the map. */
   const goHome = useRef<(() => void) | null>(null);
 
@@ -103,13 +118,8 @@ export default function MapCanvas(props: Props) {
     const element = container.current;
     if (!element) return;
     const quiet = () => current.current.reducedMotion || current.current.covered;
-    const home = () =>
-      homeView(
-        current.current.projection,
-        element.clientWidth,
-        element.clientHeight,
-        current.current.restingSheet,
-      );
+    const home = (projection = current.current.projection) =>
+      homeView(projection, element.clientWidth, element.clientHeight, current.current.restingSheet);
     /** The home view, centred above the closed sheet on a phone. */
     const resting = () => ({ ...home(), padding: above(current.current.restingSheet) });
     let instance: Map;
@@ -117,7 +127,6 @@ export default function MapCanvas(props: Props) {
       instance = new Map({
         container: element,
         ...(savedView ?? home()),
-        minZoom: MIN_ZOOM,
         maxZoom: 12,
         attributionControl: false,
         dragRotate: false,
@@ -140,6 +149,19 @@ export default function MapCanvas(props: Props) {
     instance.touchZoomRotate.disableRotation();
     flow.current = new ArcFlow(instance, quiet);
     arrivals.current = new Arrivals(instance, quiet, current.current.newIds);
+    // About what the space view does with one notch, so the wheel keeps its pace.
+    instance.scrollZoom.setWheelZoomRate(1 / 200);
+    const leaving = (exit.current = new Exit(instance, {
+      flat: () => current.current.projection === 'Flat',
+      reducedMotion: () => current.current.reducedMotion,
+      places: () => (current.current.layers.points ? places.current : []),
+      home,
+      saved: () => savedView,
+      save(view) {
+        savedView = view;
+      },
+      onSpace: () => current.current.onSpace(),
+    }));
 
     const actions: MapActions = {
       zoom(delta) {
@@ -167,6 +189,7 @@ export default function MapCanvas(props: Props) {
           duration: current.current.reducedMotion ? 0 : 800,
         });
       },
+      space: () => leaving.leave(),
     };
 
     // Failed tiles and glyphs are transient and the map works without them.
@@ -194,6 +217,7 @@ export default function MapCanvas(props: Props) {
     // Remember the view once the visitor has moved it. Our own moves carry no
     // originalEvent, except those they asked for, which set savedView above.
     instance.on('moveend', (event) => {
+      if (leaving.gone) return;
       if (savedView || (event as { originalEvent?: Event }).originalEvent)
         savedView = viewOf(instance);
     });
@@ -201,7 +225,8 @@ export default function MapCanvas(props: Props) {
     // changes. A panel opening beside it changes only the width, and a camera
     // that jumps when a record opens loses the place that was clicked.
     const refit = () => {
-      if (!savedView) instance.jumpTo(resting());
+      leaving.limit();
+      if (!savedView && !leaving.gone) instance.jumpTo(resting());
     };
     goHome.current = refit;
     let { clientHeight } = element;
@@ -286,31 +311,6 @@ export default function MapCanvas(props: Props) {
     instance.on('mouseout', leave);
     instance.on('movestart', leave);
 
-    // Keep scrolling out at the widest view and the camera leaves Earth. It has
-    // to be deliberate: the globe must sit at its smallest for a moment, and
-    // only further scrolling counts, so one fast flick never jumps. Trackpads
-    // send many small steps and wheels a few large ones, so both are counted.
-    let atMinSince = 0;
-    let pushOut = 0;
-    let steps = 0;
-    const onWheel = (event: WheelEvent) => {
-      const now = performance.now();
-      if (event.deltaY <= 0 || instance.getZoom() > instance.getMinZoom() + 0.05) {
-        atMinSince = pushOut = steps = 0;
-        return;
-      }
-      atMinSince ||= now;
-      if (now - atMinSince < 400) return;
-      pushOut += event.deltaY;
-      steps += 1;
-      if (pushOut > 300 || steps > 6) {
-        atMinSince = pushOut = steps = 0;
-        current.current.onSpace();
-      }
-    };
-    const surface = instance.getCanvasContainer();
-    surface.addEventListener('wheel', onWheel, { passive: true });
-
     return () => {
       clearTimeout(revealTimer);
       cancelAnimationFrame(arcFrame);
@@ -318,7 +318,8 @@ export default function MapCanvas(props: Props) {
       goHome.current = null;
       window.removeEventListener('resize', refit);
       element.removeEventListener('pointerdown', onPointerDown, { capture: true });
-      surface.removeEventListener('wheel', onWheel);
+      leaving.destroy();
+      exit.current = null;
       observer.disconnect();
       arrivals.current?.destroy();
       flow.current?.stop();
@@ -329,6 +330,31 @@ export default function MapCanvas(props: Props) {
       current.current.onReady(null);
     };
   }, []);
+
+  // The pictures are drawn by our own layers, which a lost graphics context
+  // takes with it, so they are added again with every new style.
+  useEffect(() => {
+    const instance = map.current;
+    if (!style || !instance) return;
+    const layer = new EarthLayer(instance, {
+      flat: () => current.current.projection === 'Flat',
+      time: () => current.current.moment ?? Date.now(),
+      reducedMotion: () => current.current.reducedMotion,
+      beams: () => current.current.layers.points,
+    });
+    earth.current = layer;
+    whenStyled(() => {
+      instance.addLayer(layer.ground, 'country-shading');
+      instance.addLayer(layer.beams, 'glow');
+    });
+    return () => {
+      earth.current = null;
+      layer.destroy();
+    };
+  }, [style]);
+  useEffect(() => {
+    if (shown) earth.current?.begin();
+  }, [shown, style]);
 
   // Each effect below owns one part of the map, so a poll does not touch the
   // layers and moving the pointer does not touch the records.
@@ -355,6 +381,10 @@ export default function MapCanvas(props: Props) {
       (instance.getSource('observations') as GeoJSONSource | undefined)?.setData(
         pointFeatures(props.events),
       );
+      const grouped = placeFeatures(props.events);
+      (instance.getSource('places') as GeoJSONSource | undefined)?.setData(grouped);
+      places.current = placesOf(grouped);
+      earth.current?.setPlaces(places.current);
       drawArcs(instance);
       // The sensor appears once it has reported something.
       const reporting = useSample || props.events.some((event) => event.dst === sensor.name);
@@ -398,6 +428,7 @@ export default function MapCanvas(props: Props) {
       'arc-heads': lines,
       'arc-tips': lines,
       points,
+      glow: points,
       selected: points,
       'location-labels': points,
       'country-shading': points,
@@ -438,6 +469,10 @@ export default function MapCanvas(props: Props) {
   useEffect(() => {
     if (style) map.current?.getCanvas().setAttribute('aria-label', props.summary);
   }, [props.summary, style]);
+  useEffect(() => map.current?.triggerRepaint(), [props.moment]);
+  useEffect(() => {
+    if (!props.covered) exit.current?.back();
+  }, [props.covered]);
   // Trails stop while the map is covered, or when motion is reduced, and resume after.
   useEffect(() => {
     const instance = map.current;

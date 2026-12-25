@@ -3,20 +3,20 @@ import interFont from '@fontsource-variable/inter/files/inter-latin-wght-normal.
 import { graticule } from '../lib/geometry';
 import { sensor } from '../data/events';
 import { useSample } from '../lib/api';
-import { pointRadius, type Projection } from './types';
+import { pointRadius, severityColours, type Projection } from './types';
 import { DETAIL_FROM, DETAIL_GLYPHS, DETAIL_URL, detailBase, detailLabels } from './detail';
 const severityColor: ExpressionSpecification = [
   'match',
   ['get', 'severity'],
   0,
-  '#7d8792',
+  severityColours[0],
   1,
-  '#8ba58a',
+  severityColours[1],
   2,
-  '#c2a56a',
+  severityColours[2],
   3,
-  '#c3825c',
-  '#c96b6b',
+  severityColours[3],
+  severityColours[4],
 ];
 const severityRadius: ExpressionSpecification = [
   'match',
@@ -35,10 +35,11 @@ const empty = { type: 'FeatureCollection' as const, features: [] };
 export function mapStyle(projection: Projection): StyleSpecification {
   const css = getComputedStyle(document.documentElement);
   const token = (name: string) => css.getPropertyValue(name).trim();
+  // A dark edge keeps names readable over bright deserts and ice.
   const labelPaint = {
-    'text-color': token('--text-tertiary'),
+    'text-color': token('--text-secondary'),
     'text-halo-color': token('--bg-base'),
-    'text-halo-width': 1,
+    'text-halo-width': 1.25,
   };
   return {
     version: 8,
@@ -57,6 +58,8 @@ export function mapStyle(projection: Projection): StyleSpecification {
       'country-labels': { type: 'geojson', data: '/geo/country-labels.geojson' },
       graticule: { type: 'geojson', data: graticule() },
       observations: { type: 'geojson', data: empty },
+      // The same records, one entry a place, for the glow under the dots.
+      places: { type: 'geojson', data: empty },
       // The open and hovered records, kept apart from the thousands of others so
       // moving the pointer never re-processes them.
       focus: { type: 'geojson', data: empty },
@@ -132,9 +135,10 @@ export function mapStyle(projection: Projection): StyleSpecification {
         // streets at street level, so they fade out there.
         maxzoom: 10,
         paint: {
-          'line-color': token('--border-strong'),
-          'line-width': 0.6,
-          'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, 1, 10, 0],
+          // Light and thin, so they read over the pictures without covering them.
+          'line-color': '#c3d3e8',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.5, 6, 0.9],
+          'line-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.3, 5, 0.42, 8, 0.42, 10, 0],
         },
       },
       ...detailLabels(token),
@@ -144,7 +148,7 @@ export function mapStyle(projection: Projection): StyleSpecification {
         source: 'country-labels',
         maxzoom: 7,
         // Fewer names when zoomed out, so the dots stand out from them.
-        filter: ['>=', ['get', 'area'], ['step', ['zoom'], 150, 2, 60, 3, 15, 4, 0]],
+        filter: ['>=', ['get', 'area'], ['step', ['zoom'], 260, 1.9, 120, 2.4, 60, 3, 15, 4, 0]],
         layout: {
           'text-field': ['get', 'name'],
           'text-font': ['Inter'],
@@ -224,6 +228,18 @@ export function mapStyle(projection: Projection): StyleSpecification {
           'line-color': severityColor,
           'line-width': ['interpolate', ['linear'], ['get', 'progress'], 0, 2.5, 1, 1],
           'line-opacity': ['interpolate', ['linear'], ['get', 'progress'], 0, 1, 0.6, 0.6, 1, 0],
+        },
+      },
+      {
+        // A soft light under each place, wider where more records share it.
+        id: 'glow',
+        type: 'circle',
+        source: 'places',
+        paint: {
+          'circle-color': severityColor,
+          'circle-radius': ['interpolate', ['linear'], ['log10', ['get', 'count']], 0, 9, 3, 34],
+          'circle-blur': 1,
+          'circle-opacity': 0.42,
         },
       },
       {

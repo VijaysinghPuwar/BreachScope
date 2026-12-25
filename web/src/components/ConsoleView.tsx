@@ -26,6 +26,8 @@ export function ConsoleView(p: {
   panel: ReactNode;
   events: Observation[];
   newIds: ReadonlySet<string>;
+  /** The replayed moment, or null while live. */
+  moment: number | null;
   projection: Projection;
   onProjection(value: Projection): void;
   layers: Layers;
@@ -115,6 +117,7 @@ export function ConsoleView(p: {
               onSpace={p.onSpace}
               fallback={mapFallback}
               now={status.now}
+              moment={p.moment}
               summary={`Map of ${p.events.length.toLocaleString('en-US')} records. The feed lists the same records.`}
             />
           </Suspense>
@@ -155,7 +158,8 @@ export function ConsoleView(p: {
           mobile={mobile}
           classes={p.classes}
           onToggleClass={p.toggleClass}
-          onSpace={p.onSpace}
+          // The map hands its camera over first. Without a map there is none to hand.
+          onSpace={p.mapActions?.space ?? p.onSpace}
           honeypot={p.honeypot}
           offered={p.offered}
         />
@@ -170,6 +174,10 @@ export function ConsoleView(p: {
           </a>{' '}
           <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
             © OpenStreetMap
+          </a>{' '}
+          ·{' '}
+          <a href="https://nasa-gibs.github.io/gibs-api-docs/" target="_blank" rel="noreferrer">
+            Imagery: NASA
           </a>{' '}
           ·{' '}
           <a href="https://db-ip.com" target="_blank" rel="noreferrer">

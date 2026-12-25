@@ -16,6 +16,8 @@ export const layerDefinitions = [
 ] as const;
 /** Dot size on the map, by severity. Colour alone would not reach everyone. */
 export const pointRadius = [3, 3.5, 4.25, 5.25, 6.25] as const;
+/** Severity colours, the same as --sev-0 to --sev-4 in tokens.css. */
+export const severityColours = ['#97a8bc', '#74c9a6', '#f1c453', '#f58d44', '#f7626c'] as const;
 export type LayerKey = (typeof layerDefinitions)[number][0];
 export type Layers = Record<LayerKey, boolean>;
 export const defaultLayers: Layers = {
@@ -32,4 +34,6 @@ export interface MapActions {
   reset(): void;
   /** Moves the camera to a record. Only ever called by the visitor's own click. */
   show(position: Position): void;
+  /** Hands the camera to the space view. */
+  space(): void;
 }

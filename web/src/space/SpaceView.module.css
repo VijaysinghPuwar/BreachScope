@@ -379,4 +379,13 @@
   .side {
     bottom: 272px;
   }
+  /* While a card is open it takes the place of the time controls and the note, so
+     the body it describes stays in view above it. */
+  .root[data-reading] :is(.timebar, .caption) {
+    display: none;
+  }
+  .root[data-reading] .side {
+    bottom: 60px;
+    max-height: 46%;
+  }
 }

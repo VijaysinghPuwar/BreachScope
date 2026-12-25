@@ -15,6 +15,8 @@ import {
 
 const desktop = { width: 1440, height: 900 };
 const phone = { width: 390, height: 844 };
+/** Software WebGL takes its time over a first frame. */
+const MAP = { timeout: 30_000 };
 const row = (page: Page, uid: string) => page.locator(`.feed-row[data-uid="${uid}"]`);
 const record = (page: Page) => page.locator('.event-panel');
 
@@ -668,6 +670,76 @@ test.describe('leaving Earth for the space view', () => {
     await expect(page.getByTestId('space-view')).toBeVisible();
   });
 
+  test('one long scroll goes from the map into space and back, record still open', async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const errors = watchErrors(page);
+    await openFeed(page);
+    await row(page, 'fixture-00').click();
+    await page.mouse.move(400, 330);
+    const view = page.getByTestId('space-view');
+    const outer = async () => Number(await view.getAttribute('data-outer'));
+    // Not one pause: every notch of the wheel moves something.
+    let notches = 0;
+    while (!page.url().endsWith('/space') && notches++ < 30) {
+      await page.mouse.wheel(0, 120);
+      await page.waitForTimeout(100);
+    }
+    await expect(page).toHaveURL(/\/space$/);
+    // The globe has little room left to shrink on the map, and no waiting after it.
+    expect(notches).toBeLessThan(12);
+    await expect(view).toHaveAttribute('data-ready', 'true', MAP);
+    // It begins beside the Earth, where the map ended, not at its own first view.
+    expect(await outer()).toBeLessThan(8);
+    for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 120);
+    await expect.poll(outer, MAP).toBeGreaterThan(8);
+    for (let i = 0; i < 60 && page.url().endsWith('/space'); i++) {
+      await page.mouse.wheel(0, -120);
+      await page.waitForTimeout(100);
+    }
+    await expect(page).toHaveURL(/\?event=fixture-00$/);
+    await expect(view).toHaveCount(0);
+    await expect(page.locator('.app')).not.toHaveAttribute('inert');
+    await expect(page.getByRole('heading', { name: '192.0.2.1' })).toBeVisible();
+    // The map has its wheel back: it leaves again just as easily.
+    for (let i = 0; i < 40 && !page.url().endsWith('/space'); i++) {
+      await page.mouse.wheel(0, 120);
+      await page.waitForTimeout(100);
+    }
+    await expect(page).toHaveURL(/\/space$/);
+    expect(errors).toEqual([]);
+  });
+
+  test('a pinch leaves Earth too', async ({ page }) => {
+    await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+    await page.waitForTimeout(800);
+    const pinch = (spread: number) =>
+      page.evaluate((spread) => {
+        const surface = document.querySelector('.maplibregl-canvas-container')!;
+        const touches = [-1, 1].map(
+          (side, identifier) =>
+            new Touch({ identifier, target: surface, clientX: 400 + side * spread, clientY: 330 }),
+        );
+        surface.dispatchEvent(
+          new TouchEvent('touchmove', { touches, targetTouches: touches, bubbles: true }),
+        );
+      }, spread);
+    for (const spread of [160, 140, 120, 100]) await pinch(spread);
+    await expect(page.getByTestId('space-view')).toBeVisible(MAP);
+  });
+
+  test('without motion the button and Escape switch at once', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: 'Zoom out to space' }).click();
+    const view = page.getByTestId('space-view');
+    await expect(view).toHaveAttribute('data-ready', 'true', MAP);
+    await expect(view).toHaveAttribute('data-outer', '8.05');
+    await page.keyboard.press('Escape');
+    await expect(view).toHaveCount(0);
+    await expect(page).toHaveURL(/\/$/);
+  });
+
   test('returns to the same record, by button and by the back key', async ({ page }) => {
     await openFeed(page);
     await row(page, 'fixture-00').click();
@@ -686,6 +758,51 @@ test.describe('leaving Earth for the space view', () => {
       await expect(page.locator('main')).toBeFocused();
       await mapReady(page);
     }
+  });
+
+  test('the map and space work without their pictures', async ({ page }) => {
+    await page.route('**/assets/*.{webp,bin}', (route) => route.abort('failed'));
+    await page.reload();
+    await mapReady(page);
+    await openFeed(page);
+    await row(page, 'fixture-00').click();
+    await expect(page.getByRole('heading', { name: '192.0.2.1' })).toBeVisible();
+    await page.getByRole('button', { name: 'Zoom out to space' }).click();
+    const view = page.getByTestId('space-view');
+    await expect(view).toHaveAttribute('data-ready', 'true', MAP);
+    await view.focus();
+    await page.keyboard.press('End');
+    await expect(view).toHaveAttribute('data-scale', 'universe', MAP);
+    await page.getByRole('button', { name: 'Back to map' }).click();
+    await expect(view).toHaveCount(0);
+  });
+
+  test('a graphics driver that refuses the Earth leaves a working map', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    // Breaks only the shader of the Earth's surface, as a faulty driver would.
+    await page.addInitScript(() => {
+      const { shaderSource } = WebGL2RenderingContext.prototype;
+      WebGL2RenderingContext.prototype.shaderSource = function (shader, source) {
+        shaderSource.call(this, shader, source.includes('uLuma') ? 'broken' : source);
+      };
+    });
+    const refused = page.waitForEvent('console', {
+      ...MAP,
+      predicate: (message) => message.text().includes('The Earth could not be drawn'),
+    });
+    await page.reload();
+    await refused;
+    await mapReady(page);
+    await openFeed(page);
+    await row(page, 'fixture-00').click();
+    await expect(page.getByRole('heading', { name: '192.0.2.1' })).toBeVisible();
+    await page.getByRole('button', { name: 'Zoom out to space' }).click();
+    await expect(page.getByText("This device can't draw the 3D space view.")).toBeVisible(MAP);
+    await page.getByRole('button', { name: 'Back to map' }).click();
+    await expect(page).toHaveURL(/\?event=fixture-00$/);
+    await mapReady(page);
+    expect(errors).toEqual([]);
   });
 
   test('a space view that cannot be downloaded still has a way back', async ({ page }) => {

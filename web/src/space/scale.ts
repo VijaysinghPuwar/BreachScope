@@ -104,9 +104,12 @@ export function minOuterFor(focus: SpaceObject): number {
   return Math.log10((focus.radiusKm ?? 1_000) * 1_000 * MIN_RADII);
 }
 
-/** A pleasant first view of a body: whole disc in frame with its nearest moons. */
+/** Bodies whose moons or satellites are close enough to share the first view. */
+const WITH_COMPANY = new Set(['earth', 'mars', 'jupiter']);
+
+/** A pleasant first view of a body: the whole disc, with its nearest moons if it has any. */
 export function homeOuterFor(focus: SpaceObject): number {
-  return minOuterFor(focus) + 0.9;
+  return minOuterFor(focus) + (WITH_COMPANY.has(focus.id) ? 0.9 : 0.6);
 }
 
 export function clampOuter(outer: number, minOuter: number): number {

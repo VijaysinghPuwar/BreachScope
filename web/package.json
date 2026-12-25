@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "geo": "node scripts/build-geo.mjs",
+    "imagery": "node scripts/build-imagery.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

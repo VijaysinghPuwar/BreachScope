@@ -12,6 +12,7 @@ import { flushSync } from 'react-dom';
 import { dataClasses, initialClasses, type DataClass, type Observation } from './data/events';
 import { navigation } from './data/navigation';
 import { matchesFilters, useLiveFeed, useSample } from './lib/api';
+import { softwareGraphics, sparing } from './lib/device';
 import { firstAtOrBefore, sourceState } from './lib/live';
 import { guideSeen, markGuideSeen } from './lib/guide';
 import { followLink, goBack, navigate, useLocation } from './lib/router';
@@ -32,7 +33,12 @@ import { TimelineBar } from './components/TimelineBar';
 import { TopBar } from './components/TopBar';
 import type { SnapPoint } from './components/ui';
 
-const SpaceView = lazy(download(() => import('./space/SpaceView')));
+const loadSpace = download(() => import('./space/SpaceView'));
+const SpaceView = lazy(loadSpace);
+/** How long the space view takes to fade out over the map, as in app.css. */
+const SPACE_FADE_MS = 220;
+/** After the map is up, so the two never compete for the first seconds. */
+const SPACE_WARM_MS = 2_500;
 
 const typing = (target: HTMLElement) =>
   target.isContentEditable || target.matches('input, textarea, select');
@@ -73,6 +79,35 @@ export default function App() {
   // so opening /space directly does not download and start a second WebGL scene.
   const [mapSeen, setMapSeen] = useState(!space);
   if (path === '/' && !mapSeen) setMapSeen(true);
+
+  // The space view stays for a moment after the address has left it, to fade out
+  // over the map. Each visit is a new one, even if the last is still fading.
+  const [visit, setVisit] = useState({ open: space, shown: space, count: 0 });
+  if (visit.open !== space)
+    setVisit({ open: space, shown: true, count: visit.count + (space ? 1 : 0) });
+  useEffect(() => {
+    if (space || !visit.shown) return;
+    const timer = setTimeout(
+      () => setVisit((last) => ({ ...last, shown: last.open })),
+      reducedMotion ? 0 : SPACE_FADE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [space, visit.shown, reducedMotion]);
+
+  // Zooming out leads straight into space, so that is fetched and built while the
+  // visitor reads the map. Not on a slow or metered connection, or a slow device.
+  useEffect(() => {
+    if (!mapActions) return;
+    const timer = setTimeout(() => {
+      if (sparing() || softwareGraphics()) return;
+      void loadSpace().catch(() => {});
+      import('./space/stage').then(
+        (stage) => stage.warm(),
+        () => {},
+      );
+    }, SPACE_WARM_MS);
+    return () => clearTimeout(timer);
+  }, [mapActions]);
 
   // First visit: one line of help once the map is up, with an optional tour.
   // A visitor who followed a link to one record came for that record.
@@ -304,8 +339,13 @@ export default function App() {
   );
   return (
     <>
-      {space && (
-        <div className="space-screen">
+      {visit.shown && (
+        <div
+          key={visit.count}
+          className="space-screen"
+          data-leaving={!space || undefined}
+          ref={(screen) => screen?.toggleAttribute('inert', !space)}
+        >
           <ErrorBoundary
             fallback={(error) => (
               <SpaceFallback
@@ -319,7 +359,11 @@ export default function App() {
             )}
           >
             <Suspense fallback={<SpaceLoading onBack={() => goBack('/')} />}>
-              <SpaceView reducedMotion={reducedMotion} onReturnToEarth={() => goBack('/')} />
+              <SpaceView
+                reducedMotion={reducedMotion}
+                leaving={!space}
+                onReturnToEarth={() => goBack('/')}
+              />
             </Suspense>
           </ErrorBoundary>
         </div>
@@ -362,6 +406,7 @@ export default function App() {
               panel={panel}
               events={visible}
               newIds={live.newIds}
+              moment={replay ? playhead : null}
               projection={projection}
               onProjection={setProjection}
               layers={layers}
