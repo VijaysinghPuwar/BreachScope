@@ -1,8 +1,22 @@
-import { ChevronRight, FileText, History, MoreHorizontal, Radio, Search, X } from 'lucide-react';
-import type { DataClass, Observation } from '../data/events';
+import {
+  ChevronRight,
+  CircleHelp,
+  FileText,
+  History,
+  MoreHorizontal,
+  Radio,
+  Search,
+  X,
+} from 'lucide-react';
+import { eventTime, type DataClass, type Observation } from '../data/events';
 import { navigation } from '../data/navigation';
-import { Button, Chip, Modal } from './ui';
+import { subject } from '../lib/describe';
+import { relativeTime } from '../lib/live';
 import { ClassFilters } from './MapControls';
+import { Button, Modal, SeverityGlyph } from './ui';
+
+const RESULTS = 8;
+
 export function ConsoleDialogs(p: {
   mobile: boolean;
   path: string;
@@ -10,71 +24,77 @@ export function ConsoleDialogs(p: {
   onReplay(value: boolean): void;
   moreOpen: boolean;
   onMore(value: boolean): void;
+  onGuide(): void;
   searchOpen: boolean;
   onSearchOpen(value: boolean): void;
   search: string;
   onSearch(value: string): void;
   classes: DataClass[];
+  offered: DataClass[];
   toggleClass(code: DataClass): void;
+  clearFilters(): void;
   events: Observation[];
+  now: number;
   onSelect(event: Observation): void;
   openFeed(): void;
 }) {
+  const count = p.events.length;
+  const showAll = () => {
+    p.onSearchOpen(false);
+    p.openFeed();
+  };
   return (
     <>
       {p.mobile && (
-        <nav className="tabbar" aria-label="Mobile navigation">
+        <nav className="tabbar" aria-label="Main">
           <a
             href="/"
             aria-current={p.path === '/' && !p.replay ? 'page' : undefined}
-            onClick={(e) => {
-              if (p.path === '/') {
-                e.preventDefault();
-                p.onReplay(false);
-              }
-            }}
+            onClick={() => p.replay && p.onReplay(false)}
           >
-            <Radio />
+            <Radio aria-hidden="true" />
             Live
           </a>
           <button
             type="button"
             data-tour="timeline"
-            aria-pressed={p.replay}
-            onClick={() => (p.path === '/' ? p.onReplay(true) : window.location.assign('/'))}
+            aria-pressed={p.path === '/' && p.replay}
+            onClick={() => p.onReplay(true)}
           >
-            <History />
+            <History aria-hidden="true" />
             Replay
           </button>
           <a href="/reports" aria-current={p.path === '/reports' ? 'page' : undefined}>
-            <FileText />
+            <FileText aria-hidden="true" />
             Reports
           </a>
           <button type="button" aria-expanded={p.moreOpen} onClick={() => p.onMore(true)}>
-            <MoreHorizontal />
+            <MoreHorizontal aria-hidden="true" />
             More
           </button>
         </nav>
       )}
       <Modal
-        title="Search events"
+        title="Search"
         open={p.searchOpen}
         onOpenChange={p.onSearchOpen}
         className="search-modal"
       >
         <label className="search-field">
-          <Search />
-          <span className="sr-only">IP, ASN, CVE, country, malware</span>
+          <Search aria-hidden="true" />
+          <span className="sr-only">Search records</span>
           <input
-            autoFocus
+            data-autofocus
+            type="text"
+            enterKeyHint="search"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
             placeholder="IP, ASN, CVE, country, malware"
             value={p.search}
-            onChange={(e) => p.onSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                p.onSearchOpen(false);
-                p.openFeed();
-              }
+            onChange={(event) => p.onSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && count) showAll();
             }}
           />
           {p.search && (
@@ -84,47 +104,66 @@ export function ConsoleDialogs(p: {
               aria-label="Clear search"
               onClick={() => p.onSearch('')}
             >
-              <X />
+              <X aria-hidden="true" />
             </Button>
           )}
         </label>
-        <h3 className="label text-secondary">Filter</h3>
-        <ClassFilters classes={p.classes} onToggle={p.toggleClass} />
-        <h3 className="label text-secondary">Jump to</h3>
-        <div className="search-results">
-          {p.events.slice(0, 6).map((event) => (
-            <button
-              key={event.event_uid}
-              type="button"
-              onClick={() => {
-                p.onSelect(event);
-                p.onSearchOpen(false);
-              }}
-            >
-              <span className="mono">{event.src || event.category}</span>
-              <Chip code={event.data_class} />
-              <ChevronRight />
-            </button>
-          ))}
-        </div>
-        <Button
-          variant="primary"
-          onClick={() => {
-            p.onSearchOpen(false);
-            p.openFeed();
-          }}
-        >
-          Feed
-        </Button>
+        <details className="search-filters">
+          <summary>Data types</summary>
+          <ClassFilters codes={p.offered} classes={p.classes} onToggle={p.toggleClass} />
+        </details>
+        <p className="caption text-secondary" role="status">
+          {count === 0
+            ? p.search
+              ? `Nothing matches “${p.search}”. Check the spelling or show more data types.`
+              : 'No records match these filters.'
+            : `${count.toLocaleString('en-US')} ${count === 1 ? 'record' : 'records'}${p.search ? ' found' : ', newest first'}`}
+        </p>
+        {count === 0 ? (
+          <Button onClick={p.clearFilters}>Clear search and filters</Button>
+        ) : (
+          <>
+            <ul className="search-results">
+              {p.events.slice(0, RESULTS).map((event) => {
+                const { title, detail, code } = subject(event);
+                return (
+                  <li key={event.event_uid}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        p.onSelect(event);
+                        p.onSearchOpen(false);
+                      }}
+                    >
+                      <SeverityGlyph level={event.severity} compact />
+                      <span className={`search-title ${code ? 'mono' : ''}`}>{title}</span>
+                      <span className="search-meta">
+                        {event.source} · {relativeTime(eventTime(event), p.now)}
+                      </span>
+                      <span className="search-detail">{detail}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <Button variant="primary" onClick={showAll}>
+              {count === 1 ? 'Show in feed' : `Show all ${count.toLocaleString('en-US')} in feed`}
+            </Button>
+          </>
+        )}
       </Modal>
       <Modal title="More" open={p.moreOpen} onOpenChange={p.onMore}>
-        <nav className="more-navigation">
-          {navigation.slice(1).map(([name, href]) => (
-            <a key={href} href={href}>
-              {name === 'About' ? 'About the data' : name}
-              <ChevronRight />
+        <nav className="more-navigation" aria-label="More pages">
+          {navigation.slice(2).map(([name, href]) => (
+            <a key={href} href={href} onClick={() => p.onMore(false)}>
+              {name}
+              <ChevronRight aria-hidden="true" />
             </a>
           ))}
+          <button type="button" onClick={p.onGuide}>
+            Guide
+            <CircleHelp aria-hidden="true" />
+          </button>
         </nav>
       </Modal>
     </>

@@ -1,4 +1,4 @@
-import { countryOnly, locationLabel } from './location';
+import { countryOnly, locationLabel, notGeographic } from './location';
 import type { Feature, FeatureCollection, LineString, MultiLineString, Polygon } from 'geojson';
 import { sensor, type Observation, type Position } from '../data/events';
 const rad = Math.PI / 180;
@@ -80,51 +80,72 @@ export function splitAntimeridian(points: Position[]): MultiLineString {
   return { type: 'MultiLineString', coordinates: lines };
 }
 
-export function mapFeatures(events: Observation[]): FeatureCollection {
+/** Whether a record has a place that may be drawn as a dot. */
+function drawable(event: Observation) {
+  // A country pair names two countries, not places, so it has no exact ends to
+  // draw. It is listed in the feed and never put on the map.
+  return (
+    !event.pair &&
+    event.coordinates !== null &&
+    !countryOnly(event) &&
+    !notGeographic(event) &&
+    event.geo_method !== 'none'
+  );
+}
+const collection = (features: Feature[]): FeatureCollection => ({
+  type: 'FeatureCollection',
+  features,
+});
+
+export function pointFeatures(events: Observation[]): FeatureCollection {
+  return collection(
+    events.filter(drawable).map((event) => ({
+      type: 'Feature',
+      properties: { uid: event.event_uid, severity: event.severity },
+      geometry: { type: 'Point', coordinates: event.coordinates! },
+    })),
+  );
+}
+
+/** Telemetry from our own sensor: both ends are known, so an arc is honest. */
+export function arcFeatures(events: Observation[]): FeatureCollection {
+  return collection(
+    events
+      .filter((event) => event.data_class === 'TEL' && event.dst === sensor.name && drawable(event))
+      .map((event) => ({
+        type: 'Feature',
+        properties: { uid: event.event_uid, severity: event.severity },
+        geometry: greatCircle(event.coordinates!, sensor.coordinates),
+      })),
+  );
+}
+
+/** What surrounds the open record and the one under the pointer: ring, label, published radius. */
+export function focusFeatures(
+  selected: Observation | null,
+  hovered: Observation | null,
+): FeatureCollection {
   const features: Feature[] = [];
-  for (const event of events) {
-    // A country pair names two countries, not places, so it has no exact
-    // ends to draw. It is listed in the feed and never put on the map.
-    if (event.pair) continue;
-    if (
-      !event.coordinates ||
-      countryOnly(event) ||
-      ['KEV', 'BRCH'].includes(event.data_class) ||
-      event.geo_method === 'none'
-    )
-      continue;
-    const properties = {
-      uid: event.event_uid,
-      label: locationLabel(event),
-      severity: event.severity,
-      data_class: event.data_class,
-      countryOnly: event.geo_method === 'Country centroid',
-    };
+  for (const event of new Set([selected, hovered])) {
+    if (!event || !drawable(event)) continue;
+    const point = { type: 'Point' as const, coordinates: event.coordinates! };
+    if (event === selected)
+      features.push({ type: 'Feature', properties: { kind: 'ring' }, geometry: point });
     features.push({
       type: 'Feature',
-      properties: { ...properties, kind: 'point' },
-      geometry: { type: 'Point', coordinates: event.coordinates },
+      properties: { kind: 'label', label: locationLabel(event) ?? '' },
+      geometry: point,
     });
-    // A country centroid already shades the whole country; a ring the size of
-    // the country would only add a huge circle.
-    if (event.geo_accuracy_km && !properties.countryOnly) {
-      const circle = circlePolygon(event.coordinates, event.geo_accuracy_km);
+    if (event.geo_accuracy_km) {
+      const circle = circlePolygon(event.coordinates!, event.geo_accuracy_km);
       features.push({
         type: 'Feature',
-        properties: { ...properties, kind: 'accuracy' },
+        properties: { kind: 'accuracy' },
         geometry: splitAntimeridian(circle.coordinates[0] as Position[]),
       });
     }
-    // Telemetry from our own sensor: both ends are known, so draw the arc.
-    if (event.data_class === 'TEL' && event.dst === sensor.name) {
-      features.push({
-        type: 'Feature',
-        properties: { ...properties, kind: 'arc' },
-        geometry: greatCircle(event.coordinates, sensor.coordinates),
-      });
-    }
   }
-  return { type: 'FeatureCollection', features };
+  return collection(features);
 }
 export function graticule(): FeatureCollection<LineString> {
   const features: Feature<LineString>[] = [];

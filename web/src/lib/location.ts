@@ -11,6 +11,7 @@ export function countryOnly(event: Observation) {
 }
 export function locationLabel(event: Observation) {
   if (notGeographic(event) || ['none', 'Not applicable'].includes(event.geo_method)) return null;
+  if (event.pair || event.geo_method === 'country_centroid') return 'country pair · not on the map';
   if (countryOnly(event)) return 'approx · country';
   return ['approx · city', event.attrs?.city].filter(Boolean).join(' · ');
 }

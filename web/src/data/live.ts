@@ -43,6 +43,8 @@ export interface LiveSource {
   url: string;
   last_success?: string;
   last_error: string;
+  /** Why the feed is switched off. A feed that is off is not failing. */
+  disabled?: string;
   records: number;
   min_interval_seconds: number;
 }
@@ -52,6 +54,42 @@ export interface LiveResponse {
   events: LiveEvent[];
 }
 const countries = new Intl.DisplayNames(['en'], { type: 'region' });
+export function countryName(code: string): string {
+  try {
+    return countries.of(code) ?? code;
+  } catch {
+    return code; // not an ISO code
+  }
+}
+/** What the record is about when it is not an IP: every kind of indicator the feeds send. */
+function indicatorOf(attrs: LiveEvent['attrs'] = {}): string {
+  return String(attrs.cve ?? attrs.url ?? attrs.domain ?? attrs.hash ?? attrs.organisation ?? '');
+}
+const isTime = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
+/**
+ * Returns the record if the console can show it, or null. One bad record must
+ * not take the other 2,999 down, and a bad date would throw while rendering.
+ */
+export function cleanEvent(value: unknown): LiveEvent | null {
+  const e = value as LiveEvent | null;
+  if (
+    !e ||
+    typeof e !== 'object' ||
+    typeof e.event_uid !== 'string' ||
+    !e.event_uid ||
+    !Object.hasOwn(classCodes, e.data_class) ||
+    !Number.isInteger(e.severity) ||
+    e.severity < 0 ||
+    e.severity > 4 ||
+    !isTime(e.ingested_at)
+  )
+    return null;
+  const clean = { ...e };
+  for (const key of ['observed_at', 'reported_at', 'valid_until'] as const)
+    if (clean[key] !== undefined && !isTime(clean[key])) delete clean[key];
+  if (typeof clean.attrs !== 'object' || clean.attrs === null) delete clean.attrs;
+  return clean;
+}
 export function toObservation(raw: LiveEvent): Observation {
   const country = raw.src_country?.toUpperCase();
   return {
@@ -63,9 +101,9 @@ export function toObservation(raw: LiveEvent): Observation {
     data_class: classCodes[raw.data_class],
     severity: raw.severity,
     category: raw.category_label || raw.category,
-    src: raw.src_ip ?? String(raw.attrs?.cve ?? raw.attrs?.url ?? raw.attrs?.organisation ?? ''),
+    src: raw.src_ip ?? indicatorOf(raw.attrs),
     asn: raw.src_asn === undefined ? null : `AS${raw.src_asn}`,
-    country: country ? String(raw.attrs?.country_name ?? countries.of(country)) : null,
+    country: country ? String(raw.attrs?.country_name ?? countryName(country)) : null,
     country_code: country ?? null,
     coordinates:
       raw.data_class !== 'vulnerability' &&
@@ -93,6 +131,5 @@ export function toObservation(raw: LiveEvent): Observation {
     valid_until: raw.valid_until,
     confidence: raw.confidence ?? null,
     confidence_basis: raw.confidence_basis,
-    time_label: '',
   };
 }

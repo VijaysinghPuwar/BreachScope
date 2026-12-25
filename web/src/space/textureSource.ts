@@ -21,7 +21,12 @@ export type TextureRequest =
 type Image = ImageBitmap | HTMLCanvasElement;
 
 const cache = new Map<string, Promise<Image>>();
-const pending = new Map<number, { resolve(image: Image): void; reject(error: Error): void }>();
+interface Job {
+  request: TextureRequest;
+  resolve(image: Image): void;
+  reject(error: Error): void;
+}
+const pending = new Map<number, Job>();
 let worker: Worker | null | undefined;
 let nextId = 1;
 
@@ -41,6 +46,15 @@ function getWorker(): Worker | null {
       if (!job) return;
       if (event.data.bitmap) job.resolve(event.data.bitmap);
       else job.reject(new Error(event.data.error ?? 'texture failed'));
+    };
+    // The worker's own file could not be loaded or run. Draw what it was asked
+    // for here instead, and do not try it again.
+    worker.onerror = () => {
+      worker?.terminate();
+      worker = null;
+      const jobs = [...pending.values()];
+      pending.clear();
+      for (const job of jobs) drawHere(job.request).then(job.resolve, job.reject);
     };
   } catch {
     worker = null;
@@ -82,7 +96,7 @@ export function loadTextureImage(request: TextureRequest): Promise<Image> {
     promise = target
       ? new Promise<Image>((resolve, reject) => {
           const id = nextId++;
-          pending.set(id, { resolve, reject });
+          pending.set(id, { request, resolve, reject });
           target.postMessage({ id, request });
         })
       : drawHere(request);

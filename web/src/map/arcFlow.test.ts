@@ -40,14 +40,31 @@ describe('ArcFlow', () => {
     expect(lines.at(-1)?.properties?.fade).toBe(1);
   });
 
-  it('draws nothing under reduced motion', () => {
-    const raf = vi.fn();
+  it('draws nothing under reduced motion, and clears a trail that was already moving', () => {
+    let frame: FrameRequestCallback | undefined;
+    const raf = vi.fn((cb: FrameRequestCallback) => ((frame = cb), 1));
     vi.stubGlobal('requestAnimationFrame', raf);
     vi.stubGlobal('cancelAnimationFrame', () => {});
     const { map, setData } = fakeMap();
-    new ArcFlow(map, () => true).update(arcs);
+    let quiet = true;
+    const flow = new ArcFlow(map, () => quiet);
+    flow.update(arcs);
     expect(raf).not.toHaveBeenCalled();
+    expect(setData).not.toHaveBeenCalled();
+
+    quiet = false;
+    flow.update(arcs);
+    frame?.(1000);
+    expect((setData.mock.calls.at(-1)?.[0] as FeatureCollection).features).not.toEqual([]);
+    quiet = true;
+    frame?.(1016);
     expect(setData).toHaveBeenLastCalledWith({ type: 'FeatureCollection', features: [] });
+    const scheduled = raf.mock.calls.length;
+    // Stopping again has nothing left to clear.
+    const cleared = setData.mock.calls.length;
+    flow.stop();
+    expect(setData).toHaveBeenCalledTimes(cleared);
+    expect(raf).toHaveBeenCalledTimes(scheduled);
   });
 
   it('never joins a trail across the 180 degree line', () => {

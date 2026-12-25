@@ -1,19 +1,35 @@
-# Components: the first-visit guide
+# Components
 
-## What it does
+## The first visit
 
-A new visitor sees a welcome card once the map is ready. It says what the site is in one sentence and what a dot means, then offers two choices: **Show me around** starts a tour, **Explore on my own** closes it. Either choice is remembered in `localStorage` (`breachscope.guide.v1`), so the card never comes back. The **Guide** button in the top bar replays the tour any time.
+A new visitor can use the console at once. One line sits over the map, "Select a point to see its source and time.", with **Tour** and **Skip**. Either answer is remembered in `localStorage` (`breachscope.guide.v1`). **Guide** in the top bar opens the tour again.
 
-## How the tour finds things
+- **Links skip it.** A visitor who opens `/?event=<uid>` came for that record.
+- **One message at a time.** The hint, a missing-record notice and the connection warning share one place (`.notices`), and the arrival note stays quiet while a record or the tour is open.
+- **Storage can fail.** Private windows can block `localStorage`. The worst case is seeing the hint again.
 
-Each control the tour talks about carries a `data-tour` attribute (`map`, `feed`, `filters`, `search`, `timeline`, `guide`). The same name sits on a different element at each screen size: on a desktop `feed` is the feed rail, on a tablet the Feed button, on a phone the bottom sheet. When the tour starts it keeps only the steps whose target is on screen, so one list of steps works everywhere.
+Each control the tour talks about carries a `data-tour` attribute. The same name sits on a different element at each screen size, and steps whose control is not on screen are left out, so one list of steps works everywhere. The outline is measured again when the window, the control or a panel changes.
 
-The tour measures its target every 250 ms instead of once, because panels open and close while it runs. The card goes below the target, above it if there is no room, or beside a tall narrow target like the feed rail. A target bigger than 40% of the screen (the map) gets no outline, because outlining the whole screen says nothing.
+## State the visitor can trust
 
-## Why these choices
+`FeedStatus` keeps three things apart, because they fail separately:
 
-- **Not modal.** The welcome card does not block the map, so someone who ignores it can still use the site.
-- **Storage can fail.** Private windows can block `localStorage`. Every read and write is wrapped in `try`, and the worst case is seeing the welcome again.
-- **Links skip it.** A visitor who opens `/?event=<uid>` from Reports or a shared link came for that record, so the welcome stays away.
-- **The arrival toast waits.** It is quiet while the guide or a record panel is open, so it never covers them.
-- **Tests.** Playwright's config starts every spec with the guide marked as seen; `e2e/onboarding.spec.ts` clears that and walks the full tour at all four sizes.
+- **Last contact:** when the browser last got an answer, including a `304`.
+- **Last feed update:** which feed answered our server most recently, and when. It can be older than the last contact, because each feed has its own interval.
+- **Feeds:** how many are healthy, with the error for each one that is not. A feed without a key is off, not failing.
+
+When a request fails, the records stay with their time and a Retry button. A failed load never looks like an empty result, and a feed that is still loading is not called empty.
+
+## Records
+
+`lib/describe.ts` decides what a record is about: its title, its kind and one line of detail. The feed, the panel, the map label, search and the arrival note all use it, so a record has one name everywhere.
+
+`EventPanel` shows the identity first, then source, times, location and confidence. IDs and JSON are under "Record data". Indicators are shown as the feed wrote them and are never links; the only links go to the provider's own page.
+
+## Focus and Escape
+
+`App.tsx` owns both. Escape closes the top layer only: a dialog, then the tour, the record, the feed, the hint. Closing a record returns focus to the row that opened it, and `useReturnFocus` does the same for dialogs. Shortcuts work only on the console with no dialog open and no field focused.
+
+## Tests
+
+Component tests sit beside the components. Playwright starts every spec with the hint dismissed; `e2e/onboarding.spec.ts` clears that and walks the tour at five sizes.

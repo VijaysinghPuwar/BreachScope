@@ -23,7 +23,8 @@ async function openSpace(page: Page, errors: string[]) {
   const view = page.getByTestId('space-view');
   // CI renders WebGL in software, so the first frame can take a while.
   await expect(view).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
-  await expect(view).toHaveAttribute('data-webgl', 'true');
+  const drawn = view.locator('[role="img"] canvas');
+  expect(await drawn.evaluate((el: HTMLCanvasElement) => !!el.getContext('webgl2'))).toBe(true);
   return view;
 }
 
@@ -41,7 +42,7 @@ for (const [width, height] of sizes)
       await expect(view).toHaveAttribute('data-scale', 'earth-moon', SLOW);
       await expect(page.getByRole('heading', { name: 'Earth and Moon' })).toBeVisible();
       await expect(canvas).toHaveAttribute('aria-label', /Moon/);
-      await expect(page.getByRole('button', { name: 'Back to Earth' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Back to map' })).toBeVisible();
       await page.screenshot({ path: info.outputPath('earth.png') });
 
       const axe = await new AxeBuilder({ page }).include('[data-testid="space-view"]').analyze();
@@ -97,7 +98,7 @@ for (const [width, height] of sizes)
       await expect(page.getByRole('button', { name: 'Pause time' })).toBeVisible();
       await page.getByRole('button', { name: 'Pause time' }).click();
 
-      await page.getByRole('button', { name: 'Back to Earth' }).click();
+      await page.getByRole('button', { name: 'Back to map' }).click();
       await expect(page).toHaveURL(/\/$/);
       await expect(page.getByTestId('space-view')).toHaveCount(0);
       expect(errors).toEqual([]);

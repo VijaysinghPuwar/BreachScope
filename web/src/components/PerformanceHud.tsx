@@ -41,10 +41,6 @@ export function PerformanceHud() {
           <dt>heap</dt>
           <dd>{stats.heap === null ? 'Not available' : `${stats.heap.toFixed(1)} MB`}</dd>
         </div>
-        <div>
-          <dt>LOD</dt>
-          <dd>off</dd>
-        </div>
       </dl>
     </aside>
   );

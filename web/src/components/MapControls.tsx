@@ -1,27 +1,38 @@
-import { useSample } from '../lib/api';
 import { Layers as LayersIcon, Minus, Orbit, Plus, RotateCcw } from 'lucide-react';
-import { dataClasses, classNames, type DataClass } from '../data/events';
+import { classShortNames, type DataClass } from '../data/events';
+import { useSample } from '../lib/api';
 import { layerDefinitions, type Layers, type MapActions, type Projection } from '../map/types';
-import { Button, Chip, PopoverPanel, SegmentedControl } from './ui';
+import { LegendContent } from './MapLegend';
+import { Button, PopoverPanel, SegmentedControl } from './ui';
+
 export function ClassFilters({
+  codes,
   classes,
+  counts,
   onToggle,
 }: {
+  codes: readonly DataClass[];
   classes: DataClass[];
+  counts?: Partial<Record<DataClass, number>>;
   onToggle(code: DataClass): void;
 }) {
   return (
-    <div className="class-checkboxes">
-      {dataClasses.map((code) => (
+    <div className="check-list">
+      {codes.map((code) => (
         <label key={code}>
           <input type="checkbox" checked={classes.includes(code)} onChange={() => onToggle(code)} />
-          <Chip code={code} />
-          <span>{classNames[code]}</span>
+          <span>{classShortNames[code]}</span>
+          {counts && (
+            <span className="mono text-tertiary">
+              {(counts[code] ?? 0).toLocaleString('en-US')}
+            </span>
+          )}
         </label>
       ))}
     </div>
   );
 }
+
 export function MapControls({
   projection,
   onProjection,
@@ -32,6 +43,8 @@ export function MapControls({
   classes,
   onToggleClass,
   onSpace,
+  honeypot,
+  offered,
 }: {
   projection: Projection;
   onProjection(value: Projection): void;
@@ -42,9 +55,13 @@ export function MapControls({
   classes: DataClass[];
   onToggleClass(code: DataClass): void;
   onSpace(): void;
+  honeypot: boolean;
+  offered: DataClass[];
 }) {
+  // Fetches the 3D code only when someone is about to use it.
+  const prepareSpace = () => void import('../space/SpaceView').catch(() => {});
   return (
-    <div className="map-controls" aria-label="Map controls">
+    <div className="map-controls" role="group" aria-label="Map controls">
       <div className="map-controls-top">
         <SegmentedControl
           label="Projection"
@@ -53,28 +70,28 @@ export function MapControls({
           onChange={onProjection}
         />
         <PopoverPanel
-          className={mobile ? 'layers-mobile' : ''}
           label="Map layers"
           trigger={
-            <Button aria-label="Layers" data-tour={mobile ? 'filters' : undefined}>
-              <LayersIcon />
-              <span className="layers-label">Layers</span>
+            <Button
+              aria-label={mobile ? 'Filters and layers' : 'Layers'}
+              iconOnly={mobile}
+              data-tour={mobile ? 'filters' : undefined}
+            >
+              <LayersIcon aria-hidden="true" />
+              {!mobile && 'Layers'}
             </Button>
           }
         >
-          <h2 className="label">Layers</h2>
           {mobile && (
             <>
-              <h3 className="label text-secondary">Data classes</h3>
-              <ClassFilters classes={classes} onToggle={onToggleClass} />
-              <h3 className="label text-secondary">Map layers</h3>
+              <h2 className="label">Data types</h2>
+              <ClassFilters codes={offered} classes={classes} onToggle={onToggleClass} />
             </>
           )}
-          <div className="layer-list">
+          <h2 className="label">Map layers</h2>
+          <div className="check-list">
             {layerDefinitions
-              .filter(
-                ([key]) => key !== 'density' && (useSample || !['arcs', 'sensors'].includes(key)),
-              )
+              .filter(([key]) => useSample || honeypot || !['arcs', 'sensors'].includes(key))
               .map(([key, name, hint]) => (
                 <label key={key}>
                   <input
@@ -84,20 +101,23 @@ export function MapControls({
                     onChange={() => onLayers({ ...layers, [key]: !layers[key] })}
                   />
                   <span>
-                    <span>{name}</span>
+                    {name}
                     <small>{hint}</small>
                   </span>
                 </label>
               ))}
           </div>
-          <a className="popover-footer" href="/about">
-            What do these mean?
-          </a>
+          {mobile && (
+            <>
+              <h2 className="label">Legend</h2>
+              <LegendContent honeypot={honeypot} />
+            </>
+          )}
         </PopoverPanel>
       </div>
       <div className="map-zoom">
         <Button iconOnly aria-label="Zoom in" disabled={!actions} onClick={() => actions?.zoom(1)}>
-          <Plus />
+          <Plus aria-hidden="true" />
         </Button>
         <Button
           iconOnly
@@ -105,18 +125,26 @@ export function MapControls({
           disabled={!actions}
           onClick={() => actions?.zoom(-1)}
         >
-          <Minus />
+          <Minus aria-hidden="true" />
         </Button>
         <Button
           iconOnly
           aria-label="Reset view"
+          title="Reset view"
           disabled={!actions}
           onClick={() => actions?.reset()}
         >
-          <RotateCcw />
+          <RotateCcw aria-hidden="true" />
         </Button>
-        <Button iconOnly aria-label="Zoom out to space" title="Zoom out to space" onClick={onSpace}>
-          <Orbit />
+        <Button
+          iconOnly
+          aria-label="Zoom out to space"
+          title="Zoom out to space"
+          onPointerEnter={prepareSpace}
+          onFocus={prepareSpace}
+          onClick={onSpace}
+        >
+          <Orbit aria-hidden="true" />
         </Button>
       </div>
     </div>

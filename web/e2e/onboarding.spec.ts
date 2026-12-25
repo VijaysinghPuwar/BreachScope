@@ -1,106 +1,145 @@
 import { expect, test } from '@playwright/test';
-import AxeBuilder from '@axe-core/playwright';
-import fixture from '../src/test/fixtures/live.json' with { type: 'json' };
+import {
+  expectFits,
+  expectNoOverlap,
+  expectNoViolations,
+  fixture,
+  mapReady,
+  serve,
+  sizes,
+  watchErrors,
+} from './helpers';
 
-// A first visit: nothing in storage, so the guide shows.
+// A first visit: nothing in storage, so the hint shows.
 test.use({ storageState: { cookies: [], origins: [] } });
 
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date(fixture.generated_at));
-  await page.route('**/api/live', (route) => route.fulfill({ json: fixture }));
+  await serve(page);
 });
 
-for (const [width, height] of [
-  [1440, 900],
-  [1024, 768],
-  [820, 1180],
-  [390, 844],
-] as const)
-  test(`${width}x${height}: welcome, full tour, and it stays dismissed`, async ({ page }) => {
+for (const [width, height] of [...sizes, [320, 640]] as const)
+  test(`${width}x${height}: hint, full tour, and it stays dismissed`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    const errors: string[] = [];
-    page.on('pageerror', (error) => errors.push(error.message));
+    const errors = watchErrors(page);
     await page.goto('/');
-    await expect(page.getByTestId('map-canvas')).toHaveAttribute('data-ready', 'true', {
-      timeout: 30_000,
-    });
-    const welcome = page.getByRole('region', { name: 'A live map of reported cyber threats' });
-    await expect(welcome).toBeVisible();
-    // The welcome card fits on screen at every size.
-    const box = (await welcome.boundingBox())!;
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-    expect(box.y + box.height).toBeLessThanOrEqual(height);
-    await expect(page.locator('.intro')).toHaveCount(0, { timeout: 15_000 });
-    const axe = await new AxeBuilder({ page }).include('.welcome').analyze();
-    expect(axe.violations).toEqual([]);
+    await mapReady(page);
+    const hint = page.getByRole('region', { name: 'Getting started' });
+    await expect(hint).toHaveText(/^Select a point to see its source and time\./);
+    // One small card that covers little of the map and none of the controls.
+    const box = (await hint.boundingBox())!;
+    expect(box.width * box.height).toBeLessThan(width * height * 0.15);
+    await expectNoOverlap(page);
+    await expectFits(page);
+    await expectNoViolations(page);
 
-    await page.getByRole('button', { name: 'Show me around' }).click();
+    await hint.getByRole('button', { name: 'Tour' }).click();
     const card = page.getByRole('dialog');
-    await expect(card.getByRole('heading', { name: 'The map' })).toBeVisible();
+    await expect(card.getByRole('heading', { name: 'The map' })).toBeFocused();
     const total = Number((await card.locator('.mono').textContent())!.split(' of ')[1]);
     expect(total).toBeGreaterThanOrEqual(5);
     for (let step = 1; step < total; step++) {
       await expect(card.locator('.mono')).toHaveText(`${step} of ${total}`);
-      const cardBox = (await card.boundingBox())!;
-      expect(cardBox.x).toBeGreaterThanOrEqual(0);
-      expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width);
-      expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(height);
+      await expect(card).toBeInViewport({ ratio: 1 });
       await card.getByRole('button', { name: 'Next' }).click();
     }
-    await expect(card.getByRole('heading', { name: 'You are set' })).toBeVisible();
+    await expect(card.getByRole('heading', { name: 'That is all' })).toBeVisible();
+    await expectNoViolations(page);
     await card.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
     await page.reload();
-    await expect(page.getByTestId('map-canvas')).toHaveAttribute('data-ready', 'true', {
-      timeout: 30_000,
-    });
-    await expect(page.locator('.welcome')).toHaveCount(0);
+    await mapReady(page);
+    await expect(hint).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 
-test('Explore on my own dismisses the welcome, and Guide reopens the tour', async ({ page }) => {
+test('the console works before the hint is answered', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Explore on my own' }).click();
-  await expect(page.locator('.welcome')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Open feed' }).click();
+  await page.locator('[data-uid="fixture-00"]').click();
+  await expect(page.getByRole('heading', { name: '192.0.2.1' })).toBeVisible();
+  // An open record has the screen to itself.
+  await expect(page.locator('.hint')).toHaveCount(0);
+});
+
+test('Skip dismisses the hint, and Guide opens the tour', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Skip' }).click();
+  await expect(page.locator('.hint')).toHaveCount(0);
   await page.getByRole('button', { name: 'Guide' }).click();
   await expect(page.getByRole('dialog').getByRole('heading', { name: 'The map' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Guide' })).toBeFocused();
 });
 
-test('Reports and Status show live data and pass axe', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/reports');
-  await expect(page.getByRole('cell', { name: 'CVE-2026-10000' })).toBeVisible();
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-  await page.getByRole('radio', { name: 'Breaches' }).click();
-  await expect(page.getByText('No records of this type in the current snapshot.')).toBeVisible();
-
-  await page.goto('/status');
-  await expect(page.locator('.status-summary')).toContainText(
-    `of ${fixture.sources.length} feeds healthy`,
-  );
-  await expect(page.getByRole('link', { name: 'ThreatFox' })).toBeVisible();
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-
+test('Guide on a phone shows the whole tour from any page', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/about');
-  await expect(page.getByRole('heading', { name: 'How it works' })).toBeVisible();
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-
-  await page.goto('/investigations');
-  await expect(page.getByRole('heading', { name: 'This page does not exist.' })).toBeVisible();
+  await page.getByRole('button', { name: 'More' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Guide' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  const card = page.getByRole('dialog');
+  await expect(card.getByRole('heading', { name: 'The map' })).toBeVisible();
+  await expect(card.locator('.mono')).toHaveText(/^1 of [56]$/);
 });
 
-test('a report row opens its record in the console', async ({ page }) => {
+test('the tour keeps pointing at its control when the window changes', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Tour' }).click();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('heading', { name: 'Search' })).toBeVisible();
+  // At this step the outline surrounds the search button, wherever that is.
+  const gap = () =>
+    page.evaluate(() => {
+      const target = document.querySelector('[data-tour="search"]')!.getBoundingClientRect();
+      const outline = document.querySelector('.tour-spotlight')!.getBoundingClientRect();
+      return [target.left - outline.left, outline.right - target.right].map(Math.round);
+    });
+  await expect.poll(gap).toEqual([4, 4]);
+  for (const [width, height] of [
+    [1300, 700],
+    [900, 700],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(gap).toEqual([4, 4]);
+    await expect(page.getByRole('dialog')).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test('a browser that refuses storage still gets a working page', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      get() {
+        throw new DOMException('Denied', 'SecurityError');
+      },
+    });
+  });
+  const errors = watchErrors(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Skip' }).click();
+  await expect(page.locator('.hint')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('a report row opens its record, with nothing on top of it', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/reports');
-  await page.getByRole('link', { name: 'Open in console' }).first().click();
+  await page.getByRole('link', { name: 'Open in the console' }).first().click();
   await expect(page).toHaveURL(/\?event=fixture-12/);
   await expect(page.getByText('Example vendor', { exact: true })).toBeVisible();
-  // Someone who followed a link came for that record: no welcome card over it.
-  await expect(page.locator('.welcome')).toHaveCount(0);
+  // A record that was linked to is the reason for the visit.
+  await mapReady(page);
+  await page.goto('/?event=fixture-12');
+  await mapReady(page);
+  await expect(page.getByRole('heading', { name: 'CVE-2026-10000' })).toBeVisible();
+  await expect(page.locator('.hint')).toHaveCount(0);
   await expect(page.locator('.arrival-toast')).toHaveCount(0);
 });

@@ -3,7 +3,7 @@ import interFont from '@fontsource-variable/inter/files/inter-latin-wght-normal.
 import { graticule } from '../lib/geometry';
 import { sensor } from '../data/events';
 import { useSample } from '../lib/api';
-import type { Projection } from './types';
+import { pointRadius, type Projection } from './types';
 import { DETAIL_FROM, DETAIL_GLYPHS, DETAIL_URL, detailBase, detailLabels } from './detail';
 const severityColor: ExpressionSpecification = [
   'match',
@@ -17,6 +17,19 @@ const severityColor: ExpressionSpecification = [
   3,
   '#c3825c',
   '#c96b6b',
+];
+const severityRadius: ExpressionSpecification = [
+  'match',
+  ['get', 'severity'],
+  0,
+  pointRadius[0],
+  1,
+  pointRadius[1],
+  2,
+  pointRadius[2],
+  3,
+  pointRadius[3],
+  pointRadius[4],
 ];
 const empty = { type: 'FeatureCollection' as const, features: [] };
 export function mapStyle(projection: Projection): StyleSpecification {
@@ -38,12 +51,15 @@ export function mapStyle(projection: Projection): StyleSpecification {
         url: DETAIL_URL,
         attribution: 'OpenFreeMap © OpenMapTiles Data from OpenStreetMap',
       },
+      // Also draws the land: the countries cover all of it, so a second file
+      // with the same coastlines would only slow the first load.
       countries: { type: 'geojson', data: '/geo/countries.geojson' },
-      land: { type: 'geojson', data: '/geo/land.geojson' },
       'country-labels': { type: 'geojson', data: '/geo/country-labels.geojson' },
       graticule: { type: 'geojson', data: graticule() },
       observations: { type: 'geojson', data: empty },
-      selection: { type: 'geojson', data: empty },
+      // The open and hovered records, kept apart from the thousands of others so
+      // moving the pointer never re-processes them.
+      focus: { type: 'geojson', data: empty },
       arrivals: { type: 'geojson', data: empty },
       // Arcs live in their own source so they can be re-clipped to the
       // visible hemisphere cheaply as the globe turns.
@@ -88,7 +104,7 @@ export function mapStyle(projection: Projection): StyleSpecification {
       {
         id: 'land',
         type: 'fill',
-        source: 'land',
+        source: 'countries',
         maxzoom: DETAIL_FROM + 1,
         paint: { 'fill-color': token('--map-land') },
       },
@@ -99,6 +115,14 @@ export function mapStyle(projection: Projection): StyleSpecification {
         source: 'countries',
         filter: ['==', 'iso_a2', ''],
         paint: { 'fill-color': token('--hex-2'), 'fill-outline-color': token('--border-strong') },
+      },
+      {
+        // The country of an open record that has no exact place.
+        id: 'country-selected',
+        type: 'line',
+        source: 'countries',
+        filter: ['==', 'iso_a2', ''],
+        paint: { 'line-color': token('--accent'), 'line-width': 1.5 },
       },
       {
         id: 'borders',
@@ -119,7 +143,8 @@ export function mapStyle(projection: Projection): StyleSpecification {
         type: 'symbol',
         source: 'country-labels',
         maxzoom: 7,
-        filter: ['any', ['>=', ['zoom'], 1.5], ['>=', ['get', 'area'], 50]],
+        // Fewer names when zoomed out, so the dots stand out from them.
+        filter: ['>=', ['get', 'area'], ['step', ['zoom'], 150, 2, 60, 3, 15, 4, 0]],
         layout: {
           'text-field': ['get', 'name'],
           'text-font': ['Inter'],
@@ -145,7 +170,6 @@ export function mapStyle(projection: Projection): StyleSpecification {
         id: 'arcs',
         type: 'line',
         source: 'arc-lines',
-        filter: ['==', 'kind', 'arc'],
         paint: {
           'line-color': severityColor,
           // A faint path; the moving trail on top shows direction.
@@ -183,8 +207,8 @@ export function mapStyle(projection: Projection): StyleSpecification {
       {
         id: 'accuracy',
         type: 'line',
-        source: 'observations',
-        filter: ['==', 'kind', 'accuracy'],
+        source: 'focus',
+        filter: ['==', ['get', 'kind'], 'accuracy'],
         paint: {
           'line-color': token('--text-tertiary'),
           'line-width': 1,
@@ -192,39 +216,25 @@ export function mapStyle(projection: Projection): StyleSpecification {
         },
       },
       {
-        // A ripple spreading over the surface from where a new event was
-        // reported, fading as it travels.
+        // A ripple spreading from where a record that just arrived is located.
         id: 'arrival-ripple',
         type: 'line',
         source: 'arrivals',
-        filter: ['!=', ['geometry-type'], 'Point'],
         paint: {
           'line-color': severityColor,
-          'line-width': ['interpolate', ['linear'], ['get', 'progress'], 0, 3, 1, 1],
+          'line-width': ['interpolate', ['linear'], ['get', 'progress'], 0, 2.5, 1, 1],
           'line-opacity': ['interpolate', ['linear'], ['get', 'progress'], 0, 1, 0.6, 0.6, 1, 0],
-        },
-      },
-      {
-        // The point itself flashes once as the ripple starts.
-        id: 'arrival-flash',
-        type: 'circle',
-        source: 'arrivals',
-        filter: ['==', ['geometry-type'], 'Point'],
-        paint: {
-          'circle-radius': ['interpolate', ['linear'], ['get', 'progress'], 0, 3, 0.3, 9, 1, 4],
-          'circle-color': severityColor,
-          'circle-opacity': ['interpolate', ['linear'], ['get', 'progress'], 0, 0.9, 1, 0],
-          'circle-pitch-alignment': 'map',
         },
       },
       {
         id: 'points',
         type: 'circle',
         source: 'observations',
-        filter: ['==', 'kind', 'point'],
+        // The most severe on top where dots overlap.
+        layout: { 'circle-sort-key': ['get', 'severity'] },
         paint: {
           'circle-color': severityColor,
-          'circle-radius': 4,
+          'circle-radius': severityRadius,
           'circle-stroke-color': token('--bg-base'),
           'circle-stroke-width': 1,
         },
@@ -232,25 +242,26 @@ export function mapStyle(projection: Projection): StyleSpecification {
       {
         id: 'location-labels',
         type: 'symbol',
-        source: 'observations',
-        filter: ['==', 'kind', 'point'],
+        source: 'focus',
+        filter: ['==', ['get', 'kind'], 'label'],
         layout: {
           'text-field': ['get', 'label'],
           'text-font': ['Inter'],
           'text-size': 11,
           'text-anchor': 'top',
-          'text-offset': [0, 1],
+          'text-offset': [0, 1.2],
         },
-        paint: labelPaint,
+        paint: { ...labelPaint, 'text-color': token('--text-secondary') },
       },
       {
         id: 'selected',
         type: 'circle',
-        source: 'selection',
+        source: 'focus',
+        filter: ['==', ['get', 'kind'], 'ring'],
         paint: {
-          'circle-radius': 9,
+          'circle-radius': 11,
           'circle-opacity': 0,
-          'circle-stroke-width': 1.5,
+          'circle-stroke-width': 2,
           'circle-stroke-color': token('--accent'),
         },
       },

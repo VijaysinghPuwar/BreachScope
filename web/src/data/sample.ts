@@ -25,7 +25,6 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T14:22:09Z',
     confidence: 100,
     confidence_basis: 'Direct observation on owned sensor',
-    time_label: '2026-10-14 14:22:07',
   }),
   event({
     seq: 884214,
@@ -46,7 +45,6 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T14:22:13Z',
     confidence: 100,
     confidence_basis: 'Direct observation on owned sensor',
-    time_label: '2026-10-14 14:22:11',
   }),
   event({
     seq: 884215,
@@ -67,7 +65,6 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T14:22:17Z',
     confidence: 100,
     confidence_basis: 'Direct observation on owned sensor',
-    time_label: '2026-10-14 14:22:15',
   }),
   event({
     seq: 884216,
@@ -88,7 +85,6 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T14:00:03Z',
     confidence: 75,
     confidence_basis: 'Upstream confidence 75 (ThreatFox)',
-    time_label: 'reported 2026-10-14 13:58:00',
     valid_until: '2026-10-21T13:58:00Z',
   }),
   event({
@@ -111,7 +107,6 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T14:06:02Z',
     confidence: 80,
     confidence_basis: '80, upstream score',
-    time_label: 'reported 2026-10-14 14:05:40',
   }),
   event({
     seq: 884218,
@@ -132,7 +127,6 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T12:01:02Z',
     confidence: 90,
     confidence_basis: '90, curated list',
-    time_label: 'reported 2026-10-14 12:00:00',
   }),
   event({
     seq: 884219,
@@ -153,7 +147,6 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T13:05:00Z',
     confidence: null,
     confidence_basis: 'aggregate, 4.1% share',
-    time_label: '2026-10-14 13:00 bucket',
     share: '4.1%',
   }),
   event({
@@ -175,7 +168,6 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T06:00:11Z',
     confidence: 100,
     confidence_basis: 'Authoritative catalogue (CISA)',
-    time_label: 'added 2024-04-12',
   }),
   event({
     seq: 884221,
@@ -196,6 +188,5 @@ export const sampleEvents: Observation[] = [
     ingested_at: '2026-10-14T14:22:20Z',
     confidence: null,
     confidence_basis: 'simulated',
-    time_label: '2026-10-14 14:22:20',
   }),
 ];

@@ -3,15 +3,27 @@ import type { Observation } from '../data/events';
 import { toObservation, type LiveSource } from '../data/live';
 import { getLive, LiveError, useSample } from './api';
 import { mergeEvents } from './live';
+
+const POLL_MS = 60_000;
+/** Longer than the 15 s the API waits for slow feeds. */
+const TIMEOUT_MS = 20_000;
+const BACKOFF_MS = [5_000, 15_000, 60_000];
+const MAX_WAIT_MS = 5 * 60_000;
+/** Ages are shown in minutes, so nothing on screen needs a faster clock. */
+const CLOCK_MS = 15_000;
+
 interface FeedState {
   events: Observation[];
   sources: LiveSource[];
-  newIds: Set<string>;
+  /** Records that arrived with the last change. Never filled by the first load. */
+  newIds: ReadonlySet<string>;
+  /** When the API last answered, even if nothing had changed. */
   updatedAt: number | null;
   error: LiveError | null;
   attempt: number;
 }
 const hidden = () => document.visibilityState === 'hidden';
+
 export function useLiveFeed() {
   const [state, setState] = useState<FeedState>({
     events: [],
@@ -25,66 +37,96 @@ export function useLiveFeed() {
   const retry = useCallback(() => setRetryKey((k) => k + 1), []);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const timer = setInterval(() => {
-      if (document.visibilityState !== 'hidden') setNow(Date.now());
-      // Relative times are shown in minutes, so a 5 s tick is plenty; every
-      // tick re-renders the feed.
-    }, 5000);
-    return () => clearInterval(timer);
+    const tick = () => {
+      if (!hidden()) setNow(Date.now());
+    };
+    const timer = setInterval(tick, CLOCK_MS);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, []);
   useEffect(() => {
     let disposed = false;
     let failures = 0;
-    let controller: AbortController | undefined;
+    let etag: string | null = null;
+    // The request in flight. Clearing it disowns the request, so a reply or an
+    // error that arrives later is ignored and a new poll can start at once.
+    let active: AbortController | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancel = () => {
+      clearTimeout(timer);
+      const controller = active;
+      active = null;
+      controller?.abort();
+    };
     async function poll() {
-      if (disposed || hidden()) return;
-      controller = new AbortController();
-      const timeout = setTimeout(() => controller?.abort(), 20000);
+      clearTimeout(timer);
+      if (disposed || hidden() || active) return;
+      const controller = new AbortController();
+      active = controller;
+      const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
       try {
-        const data = useSample ? null : await getLive(controller.signal);
-        const events = data
-          ? data.events.map(toObservation)
+        const result = useSample ? null : await getLive(controller.signal, etag);
+        const events = result
+          ? result.data?.events.map(toObservation)
           : (await import('../data/sample')).sampleEvents;
-        if (disposed || controller.signal.aborted) return;
+        if (active !== controller) return;
         failures = 0;
+        etag = result?.etag ?? null;
+        const at = Date.now();
+        setNow(at);
         setState((previous) => ({
-          ...mergeEvents(previous.events, events, previous.updatedAt === null),
-          sources: data?.sources ?? [],
-          updatedAt: Date.now(),
+          ...previous,
+          ...(events &&
+            mergeEvents(
+              previous.events,
+              events,
+              previous.updatedAt === null ||
+                new Set(previous.sources.filter((s) => !s.last_success).map((s) => s.name)),
+            )),
+          sources: result?.data?.sources ?? previous.sources,
+          updatedAt: at,
           error: null,
           attempt: 0,
         }));
-        if (!useSample) timer = setTimeout(poll, 60000);
-      } catch (error) {
-        if (disposed || hidden()) return;
-        failures++;
-        setState((previous) => ({
-          ...previous,
-          error:
-            error instanceof LiveError
-              ? error
-              : new LiveError(crypto.randomUUID(), 'Live request timed out'),
-          attempt: failures,
-        }));
-        timer = setTimeout(poll, [5000, 15000, 60000][Math.min(failures - 1, 2)]);
+        if (!useSample) timer = setTimeout(poll, POLL_MS);
+      } catch (cause) {
+        if (active !== controller) return;
+        const error =
+          cause instanceof LiveError
+            ? cause
+            : new LiveError(crypto.randomUUID(), 'Live request timed out');
+        const wait = BACKOFF_MS[Math.min(failures++, BACKOFF_MS.length - 1)]!;
+        const attempt = failures;
+        setState((previous) => ({ ...previous, error, attempt }));
+        timer = setTimeout(poll, Math.min(MAX_WAIT_MS, Math.max(wait, error.retryAfter)));
       } finally {
         clearTimeout(timeout);
-        controller = undefined;
+        if (active === controller) active = null;
       }
     }
     const visibility = () => {
-      clearTimeout(timer);
-      if (hidden()) controller?.abort();
-      else if (!controller) void poll();
+      if (hidden()) cancel();
+      else void poll();
+    };
+    // A dropped connection should show at once, and its return should not wait
+    // for the backoff to run out.
+    const network = () => {
+      cancel();
+      void poll();
     };
     void poll();
     document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('online', network);
+    window.addEventListener('offline', network);
     return () => {
       disposed = true;
-      clearTimeout(timer);
-      controller?.abort();
+      cancel();
       document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('online', network);
+      window.removeEventListener('offline', network);
     };
   }, [retryKey]);
   return { ...state, now, retry };

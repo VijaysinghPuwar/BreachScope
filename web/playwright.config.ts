@@ -16,9 +16,7 @@ export default defineConfig({
   outputDir: 'test-results',
   use: {
     baseURL: 'http://127.0.0.1:4173',
-    browserName: 'chromium',
     headless: true,
-    launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
     trace: 'retain-on-failure',
     // Most specs test the console itself, so the first-visit guide starts
     // dismissed. onboarding.spec.ts clears this to test the guide.
@@ -32,6 +30,19 @@ export default defineConfig({
       ],
     },
   },
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        browserName: 'chromium',
+        launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
+      },
+    },
+    // The other engines run the core journeys; the full matrix would only
+    // repeat the same React code.
+    { name: 'firefox', testMatch: 'core.spec.ts', use: { browserName: 'firefox' } },
+    { name: 'webkit', testMatch: 'core.spec.ts', use: { browserName: 'webkit' } },
+  ],
   webServer: {
     command: 'npm run preview -- --host 127.0.0.1 --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',

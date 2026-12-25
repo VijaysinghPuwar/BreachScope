@@ -9,22 +9,25 @@ const HEAD = 0.12;
 /**
  * Moves a short bright head along each arc, from source to target, so the
  * direction of every arc is visible. Each arc starts at its own offset, so
- * they do not pulse together. Nothing runs under reduced motion or while the
- * tab is hidden.
+ * they do not pulse together. Nothing runs under reduced motion, or while the
+ * tab is hidden or the space view covers the map.
  */
 export class ArcFlow {
   private arcs: FeatureCollection = { type: 'FeatureCollection', features: [] };
   private frame = 0;
+  /** Whether trails are on the map now, so an empty map is not cleared again. */
+  private drawn = false;
 
   constructor(
     private map: Map,
-    private reducedMotion: () => boolean,
+    /** True while nothing should move: reduced motion, or the map is covered. */
+    private quiet: () => boolean,
   ) {}
 
   /** Call with the arcs currently drawn (already clipped to the view). */
   update(arcs: FeatureCollection) {
     this.arcs = arcs;
-    if (this.reducedMotion() || arcs.features.length === 0) {
+    if (this.quiet() || arcs.features.length === 0) {
       this.stop();
       return;
     }
@@ -33,7 +36,7 @@ export class ArcFlow {
 
   private tick = (now: number) => {
     this.frame = 0;
-    if (this.reducedMotion()) return this.stop();
+    if (this.quiet()) return this.stop();
     if (document.visibilityState !== 'hidden') {
       const features: Feature[] = [];
       for (const arc of this.arcs.features) {
@@ -66,10 +69,7 @@ export class ArcFlow {
           geometry: { type: 'Point', coordinates: head[head.length - 1]! },
         });
       }
-      (this.map.getSource('arc-heads') as GeoJSONSource | undefined)?.setData({
-        type: 'FeatureCollection',
-        features,
-      });
+      this.draw(features);
     }
     this.frame = requestAnimationFrame(this.tick);
   };
@@ -77,9 +77,14 @@ export class ArcFlow {
   stop() {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
+    if (this.drawn) this.draw([]);
+  }
+
+  private draw(features: Feature[]) {
+    this.drawn = features.length > 0;
     (this.map.getSource('arc-heads') as GeoJSONSource | undefined)?.setData({
       type: 'FeatureCollection',
-      features: [],
+      features,
     });
   }
 }

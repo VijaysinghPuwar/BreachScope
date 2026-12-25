@@ -1,202 +1,333 @@
-import { histogram, day, minute } from '../lib/live';
-import type { Observation } from '../data/events';
-import { useEffect, useState } from 'react';
-import { ChevronDown, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
-import { Button, SeverityGlyph, Tooltip } from './ui';
-import { utc, type Severity } from '../data/events';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { ChevronDown, ChevronUp, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
+import { severityLabels, utc, type Observation, type Severity } from '../data/events';
+import { subject } from '../lib/describe';
+import { day, histogram, minute, type Bin } from '../lib/live';
+import { useReducedMotion } from '../lib/useViewport';
+import type { Pick } from '../map/types';
+import { Button, SeverityGlyph } from './ui';
+
+/** Replayed time per second of real time. */
+const SPEEDS = [
+  { label: '1 min per second', rate: minute },
+  { label: '10 min per second', rate: 10 * minute },
+  { label: '30 min per second', rate: 30 * minute },
+  { label: '1 hour per second', rate: 60 * minute },
+];
+const STEP = 15 * minute;
+/** The map and feed follow the playhead this often; the playhead itself moves every frame. */
+const REPORT_MS = 100;
+/** After a stall, such as a hidden tab, carry on from here instead of jumping ahead. */
+const MAX_FRAME_MS = 250;
+
+const clock = (time: number) => utc(new Date(time).toISOString()).slice(11, 16);
+const stamp = (time: number) => `${utc(new Date(time).toISOString()).slice(0, 16)} UTC`;
+
+const Plot = memo(function Plot({ bins, onPick }: { bins: Bin[]; onPick(pick: Pick): void }) {
+  const totals = bins.map((bin) => bin.counts.reduce((a, b) => a + b, 0));
+  const highest = Math.max(1, ...totals);
+  const total = totals.reduce((a, b) => a + b, 0);
+  return (
+    <>
+      <svg
+        viewBox="0 0 1152 52"
+        preserveAspectRatio="none"
+        role="img"
+        aria-label={`${total.toLocaleString('en-US')} records in 24 hours, in 15-minute steps`}
+      >
+        {bins.map(({ counts, time }, index) => {
+          let y = 52;
+          return totals[index] ? (
+            <g key={time}>
+              <title>
+                {`${clock(time)} to ${clock(time + STEP)} UTC: ${counts
+                  .map((count, level) => (count ? `${count} ${severityLabels[level]}` : ''))
+                  .filter(Boolean)
+                  .join(', ')}`}
+              </title>
+              {counts.map((count, level) => {
+                if (!count) return null;
+                // One record next to a hundred would be thinner than a pixel.
+                const height = Math.max(2, (count / highest) * 44);
+                y -= height;
+                return (
+                  <rect
+                    key={level}
+                    x={index * 12}
+                    y={y}
+                    width="9"
+                    height={height}
+                    fill={`var(--sev-${level})`}
+                  />
+                );
+              })}
+            </g>
+          ) : null;
+        })}
+      </svg>
+      <div className="timeline-ticks">
+        {bins.map(({ reports, time }, index) => {
+          if (!reports.length) return null;
+          const name =
+            reports.length === 1
+              ? subject(reports[0]!).title
+              : `${reports.length} CVEs and breaches`;
+          return (
+            <button
+              key={time}
+              type="button"
+              className="timeline-tick"
+              style={{ left: `${((index + 0.5) / bins.length) * 100}%` }}
+              title={`${name}, ${clock(time)} UTC`}
+              aria-label={`${name}, ${clock(time)} UTC`}
+              onClick={(event: MouseEvent) => {
+                const { left, top } = event.currentTarget.getBoundingClientRect();
+                onPick({ events: reports, x: left, y: top });
+              }}
+            />
+          );
+        })}
+      </div>
+    </>
+  );
+});
+
+function Axis({ end }: { end: number }) {
+  return (
+    <div className="timeline-axis mono" aria-hidden="true">
+      {[0, 0.25, 0.5, 0.75, 1].map((part) => (
+        <span key={part}>
+          {clock(end - day + part * day)}
+          {part === 1 && ' UTC'}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+const SeverityKey = () => (
+  <div className="timeline-key" aria-hidden="true">
+    {([0, 1, 2, 3, 4] as Severity[]).map((level) => (
+      <SeverityGlyph key={level} level={level} />
+    ))}
+  </div>
+);
+
+function Replay({
+  events,
+  end,
+  mobile,
+  onExit,
+  onPlayhead,
+  onPick,
+}: {
+  events: Observation[];
+  end: number;
+  mobile: boolean;
+  onExit(): void;
+  onPlayhead(time: number): void;
+  onPick(pick: Pick): void;
+}) {
+  const start = end - day;
+  const reducedMotion = useReducedMotion();
+  const bins = useMemo(() => histogram(events, end), [events, end]);
+  const [time, setTime] = useState(start);
+  const [playing, setPlaying] = useState(!reducedMotion);
+  const [rate, setRate] = useState(SPEEDS[2]!.rate);
+  const position = useRef(start);
+
+  const moveTo = useCallback(
+    (next: number) => {
+      position.current = Math.max(start, Math.min(end, next));
+      setTime(position.current);
+      onPlayhead(position.current);
+    },
+    [start, end, onPlayhead],
+  );
+  useEffect(() => onPlayhead(position.current), [onPlayhead]);
+  useEffect(() => {
+    if (!playing) return;
+    let frame = 0;
+    let last = 0;
+    let reported = 0;
+    const tick = (now: number) => {
+      if (last) {
+        const elapsed = Math.min(MAX_FRAME_MS, now - last);
+        position.current = Math.min(end, position.current + (elapsed / 1000) * rate);
+        setTime(position.current);
+        const done = position.current === end;
+        if (done || now - reported >= REPORT_MS) {
+          reported = now;
+          onPlayhead(position.current);
+        }
+        if (done) return setPlaying(false);
+      }
+      last = now;
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, rate, end, onPlayhead]);
+
+  const step = (amount: number) => {
+    setPlaying(false);
+    moveTo(position.current + amount);
+  };
+  const minutes = Math.round((time - start) / minute);
+  return (
+    <section className={'timeline timeline-replay'} aria-label="Replay of the last 24 hours">
+      <div className="timeline-heading">
+        <strong>Replay</strong>
+        <span className="mono" data-testid="replay-time">
+          {stamp(time)}
+        </span>
+        {!mobile && <SeverityKey />}
+        <Button variant="ghost" onClick={onExit}>
+          Back to live
+        </Button>
+      </div>
+      <div className="replay-controls">
+        <Button
+          iconOnly
+          aria-label={playing ? 'Pause replay' : 'Play replay'}
+          onClick={() => {
+            // Playing from the end starts over.
+            if (!playing && position.current >= end) moveTo(start);
+            setPlaying(!playing);
+          }}
+        >
+          {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+        </Button>
+        <Button iconOnly aria-label="Back 15 minutes" onClick={() => step(-STEP)}>
+          <SkipBack aria-hidden="true" />
+        </Button>
+        <Button iconOnly aria-label="Forward 15 minutes" onClick={() => step(STEP)}>
+          <SkipForward aria-hidden="true" />
+        </Button>
+        <label>
+          <span className="sr-only">Replay speed</span>
+          <select value={rate} onChange={(event) => setRate(Number(event.target.value))}>
+            {SPEEDS.map((speed) => (
+              <option key={speed.rate} value={speed.rate}>
+                {speed.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="timeline-track">
+        {!mobile && (
+          <div className="timeline-plot">
+            <Plot bins={bins} onPick={onPick} />
+            <span
+              className="timeline-now"
+              style={{ left: `${((time - start) / day) * 100}%` }}
+              aria-hidden="true"
+            />
+          </div>
+        )}
+        <input
+          className="playhead"
+          type="range"
+          min="0"
+          max={day / minute}
+          value={minutes}
+          aria-label="Replay position"
+          aria-valuetext={stamp(time)}
+          onChange={(event) => {
+            setPlaying(false);
+            moveTo(start + Number(event.target.value) * minute);
+          }}
+          onKeyDown={(event) => {
+            const direction = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[
+              event.key
+            ];
+            if (!direction) return;
+            event.preventDefault();
+            step(direction * (event.shiftKey ? 4 * STEP : STEP));
+          }}
+        />
+        <Axis end={end} />
+      </div>
+    </section>
+  );
+}
 
 export function TimelineBar({
   events,
   now,
   sample,
+  open,
+  onOpen,
   replay,
+  mobile,
   onReplay,
-  mobile = false,
   onPlayhead,
-  onHide,
+  onPick,
 }: {
   events: Observation[];
   now: number;
   sample: boolean;
+  open: boolean;
+  onOpen(value: boolean): void;
   replay: boolean;
+  mobile: boolean;
   onReplay(value: boolean): void;
-  mobile?: boolean;
-  onPlayhead?(value: number | null): void;
-  onHide?(): void;
+  onPlayhead(value: number): void;
+  onPick(pick: Pick): void;
 }) {
-  const bins = histogram(events, now);
-  const maxCount = Math.max(1, ...bins.map((bin) => bin.counts.reduce((a, b) => a + b, 0)));
-  const [playing, setPlaying] = useState(false);
-  const [position, setPosition] = useState(96);
-  const [speed, setSpeed] = useState('60');
-  useEffect(() => {
-    if (!playing || !replay) return;
-    const interval = setInterval(
-      () => setPosition((value) => (value >= 96 ? 0 : value + 1)),
-      Math.max(100, 15000 / Number(speed)),
+  // Replay looks at one fixed day. If its window followed the clock, the bars
+  // would slide under the playhead while it played.
+  const [end, setEnd] = useState<number | null>(null);
+  if (replay && end === null) setEnd(now);
+  if (!replay && end !== null) setEnd(null);
+  // Bars move once a minute, so the clock's other ticks need no new bins.
+  const upTo = Math.floor(now / minute) * minute + minute;
+  const bins = useMemo(
+    () => (open && !replay && !mobile ? histogram(events, upTo) : []),
+    [events, upTo, open, replay, mobile],
+  );
+  if (replay && end !== null)
+    return (
+      <Replay
+        events={events}
+        end={end}
+        mobile={mobile}
+        onExit={() => onReplay(false)}
+        onPlayhead={onPlayhead}
+        onPick={onPick}
+      />
     );
-    return () => clearInterval(interval);
-  }, [playing, replay, speed]);
-  useEffect(() => {
-    onPlayhead?.(replay ? now - day + position * 15 * minute : null);
-  }, [position, replay, onPlayhead, now]);
-  const playhead = utc(new Date(now - day + position * 15 * minute).toISOString());
-  return (
-    <section
-      className={`timeline ${replay ? 'timeline-replay' : ''} ${mobile ? 'timeline-mobile' : ''}`}
-      aria-label="Timeline"
-    >
-      <div className="timeline-heading">
-        <div className="timeline-title">
-          <strong>{replay ? 'Replay' : 'Last 24h'}</strong>
-          <span className="caption text-tertiary">
-            {replay ? `${playhead} UTC` : `15-minute bins${sample ? ' · Sample data' : ''}`}
-          </span>
-        </div>
-        <div className="timeline-key">
-          {([0, 1, 2, 3, 4] as Severity[]).map((level) => (
-            <SeverityGlyph key={level} level={level} />
-          ))}
-        </div>
-        {onHide && (
-          <Button variant="ghost" onClick={onHide}>
-            <ChevronDown aria-hidden="true" />
-            Hide timeline
-          </Button>
-        )}
-        <Button variant="ghost" onClick={() => onReplay(!replay)}>
-          {replay ? 'Back to live' : 'Replay'}
+  if (mobile) return null;
+  if (!open)
+    return (
+      <div className="timeline-toggle" data-tour="timeline">
+        <Button variant="ghost" onClick={() => onOpen(true)}>
+          <ChevronUp aria-hidden="true" />
+          Show timeline
         </Button>
       </div>
-      {replay && (
-        <div className="replay-controls">
-          <Button
-            iconOnly
-            aria-label={playing ? 'Pause replay' : 'Play replay'}
-            aria-pressed={playing}
-            onClick={() => setPlaying(!playing)}
-          >
-            {playing ? <Pause /> : <Play />}
-          </Button>
-          <Button
-            iconOnly
-            aria-label="Step back one bin"
-            onClick={() => setPosition((value) => Math.max(0, value - 1))}
-          >
-            <SkipBack />
-          </Button>
-          <Button
-            iconOnly
-            aria-label="Step forward one bin"
-            onClick={() => setPosition((value) => Math.min(96, value + 1))}
-          >
-            <SkipForward />
-          </Button>
-          <label>
-            <span className="sr-only">Replay speed</span>
-            <select value={speed} onChange={(event) => setSpeed(event.target.value)}>
-              {['1', '10', '60', '600'].map((value) => (
-                <option key={value} value={value}>
-                  ×{value}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      )}
-      <div className="timeline-plot">
-        <svg
-          viewBox="0 0 1152 52"
-          preserveAspectRatio="none"
-          role="img"
-          aria-label="Events in 96 fifteen-minute bins, stacked from Info to Critical"
-        >
-          <title>Events by severity</title>
-          {bins.map(({ counts, time }, index) => {
-            let y = 50;
-            return (
-              <g key={index}>
-                {counts.map((count, level) => {
-                  const height = (count / maxCount) * 48;
-                  y -= height;
-                  return (
-                    <rect
-                      key={level}
-                      x={index * 12}
-                      y={y}
-                      width="9"
-                      height={height}
-                      fill={`var(--sev-${level})`}
-                    >
-                      <title>
-                        {utc(new Date(time).toISOString())} UTC ·{' '}
-                        {['Info', 'Low', 'Medium', 'High', 'Critical'][level]}: {count}
-                      </title>
-                    </rect>
-                  );
-                })}
-              </g>
-            );
-          })}
-          {replay && (
-            <line
-              x1={position * 12}
-              x2={position * 12}
-              y1="0"
-              y2="52"
-              stroke="var(--accent)"
-              strokeWidth="2"
-            />
-          )}
-        </svg>
-        <div className="timeline-ticks">
-          {bins.flatMap((bin, index) =>
-            bin.kev.map((event) => (
-              <Tooltip
-                key={event.event_uid}
-                content={`${event.attrs?.cve ?? event.src} · ${utc(event.reported_at ?? event.observed_at!)} UTC`}
-              >
-                <button
-                  type="button"
-                  className="timeline-tick"
-                  style={{ left: `${(index / 96) * 100}%` }}
-                  aria-label={`KEV ${event.attrs?.cve ?? event.src}`}
-                >
-                  <span />
-                  KEV
-                </button>
-              </Tooltip>
-            )),
-          )}
-        </div>
+    );
+  return (
+    <section className="timeline" aria-label="Last 24 hours" data-tour="timeline">
+      <div className="timeline-heading">
+        <strong>Last 24 hours</strong>
+        {sample && <span className="caption text-tertiary">Sample data</span>}
+        <SeverityKey />
+        <Button variant="ghost" onClick={() => onReplay(true)}>
+          <Play aria-hidden="true" />
+          Replay
+        </Button>
+        <Button variant="ghost" onClick={() => onOpen(false)}>
+          <ChevronDown aria-hidden="true" />
+          Hide timeline
+        </Button>
       </div>
-      {replay && (
-        <input
-          className="playhead"
-          type="range"
-          min="0"
-          max="96"
-          value={position}
-          aria-label="Playhead"
-          aria-valuetext={`${playhead} UTC`}
-          onChange={(event) => setPosition(Number(event.target.value))}
-          onKeyDown={(event) => {
-            if (event.shiftKey && ['ArrowRight', 'ArrowLeft'].includes(event.key)) {
-              event.preventDefault();
-              setPosition((value) =>
-                Math.max(0, Math.min(96, value + (event.key === 'ArrowRight' ? 4 : -4))),
-              );
-            }
-          }}
-        />
-      )}
-      <div className="timeline-axis mono">
-        {[0, 0.25, 0.5, 0.75, 1].map((fraction) => (
-          <span key={fraction}>
-            {utc(new Date(now - day + fraction * day).toISOString())}
-            {fraction === 1 ? ' UTC' : ''}
-          </span>
-        ))}
+      <div className="timeline-track">
+        <div className="timeline-plot">
+          <Plot bins={bins} onPick={onPick} />
+        </div>
+        <Axis end={upTo} />
       </div>
     </section>
   );

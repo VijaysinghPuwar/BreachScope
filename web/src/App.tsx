@@ -1,383 +1,484 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import {
-  dataClasses,
-  initialClasses,
-  eventTime,
-  type DataClass,
-  type Observation,
-} from './data/events';
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { flushSync } from 'react-dom';
+import { dataClasses, initialClasses, type DataClass, type Observation } from './data/events';
+import { navigation } from './data/navigation';
 import { matchesFilters, useLiveFeed, useSample } from './lib/api';
+import { firstAtOrBefore, sourceState } from './lib/live';
+import { guideSeen, markGuideSeen } from './lib/guide';
+import { followLink, goBack, navigate, useLocation } from './lib/router';
 import { useReducedMotion, useViewport } from './lib/useViewport';
-import { defaultLayers, type MapActions, type Projection } from './map/types';
-import { Button, type SnapPoint } from './components/ui';
-import { ChevronUp } from 'lucide-react';
-import { Feed } from './components/Feed';
+import { defaultLayers, type MapActions, type Pick, type Projection } from './map/types';
+import { ArrivalToast } from './components/ArrivalToast';
+import { ConsoleDialogs } from './components/ConsoleDialogs';
+import { ConsoleView } from './components/ConsoleView';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { EventPanel } from './components/EventPanel';
+import { Feed, type Sort } from './components/Feed';
+import { Hint, Tour, type GuideState } from './components/Onboarding';
+import { Pages } from './components/Pages';
+import { RecordPicker } from './components/RecordPicker';
+import { download, DownloadError } from './lib/download';
+import { SpaceFallback, SpaceLoading } from './components/SpaceFallback';
 import { TimelineBar } from './components/TimelineBar';
 import { TopBar } from './components/TopBar';
-import { ConsoleView } from './components/ConsoleView';
-import { ConsoleDialogs } from './components/ConsoleDialogs';
-import { Pages } from './components/Pages';
-import { Intro } from './components/Intro';
-import { ArrivalToast } from './components/ArrivalToast';
-import { Onboarding, type GuideState } from './components/Onboarding';
-import { guideSeen } from './lib/guide';
+import type { SnapPoint } from './components/ui';
 
-const SpaceView = lazy(() => import('./space/SpaceView'));
-import { navigation } from './data/navigation';
+const SpaceView = lazy(download(() => import('./space/SpaceView')));
+
+const typing = (target: HTMLElement) =>
+  target.isContentEditable || target.matches('input, textarea, select');
+
 export default function App() {
+  const { path, event: linked } = useLocation();
+  const space = path === '/space';
+  const isConsole = path === '/' || space;
   const viewport = useViewport();
   const reducedMotion = useReducedMotion();
   const live = useLiveFeed();
-  const path = window.location.pathname.replace(/\/$/, '') || '/';
-  const isConsole = path === '/' || path === '/space';
+
   const [classes, setClasses] = useState<DataClass[]>(
     new URLSearchParams(window.location.search).get('sim') === '1'
       ? [...dataClasses]
       : [...initialClasses],
   );
-  const [selected, setSelected] = useState<string | null>(null);
-  const [projection, setProjection] = useState<Projection>(viewport.mobile ? 'Flat' : 'Globe');
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<Sort>('Newest');
+  const [projection, setProjection] = useState<Projection>('Globe');
   const [layers, setLayers] = useState(defaultLayers);
   const [mapActions, setMapActions] = useState<MapActions | null>(null);
-  const [feedOpen, setFeedOpen] = useState(false);
   // First view is the map alone; the feed and timeline open on request.
-  const [collapsed, setCollapsed] = useState(true);
+  const [feedOpen, setFeedOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
-  // The space view has its own address so it can be shared and the browser
-  // back button returns to Earth.
-  const [space, setSpace] = useState(path === '/space');
-  const goToSpace = useCallback((on: boolean) => {
-    setSpace(on);
-    window.history.pushState(null, '', on ? '/space' : '/');
-  }, []);
-  // Once the globe is up, fetch the space view in idle time so zooming out
-  // past Earth opens it without a download pause.
-  useEffect(() => {
-    if (!mapActions) return;
-    const load = () => void import('./space/SpaceView');
-    if ('requestIdleCallback' in window) {
-      const id = window.requestIdleCallback(load, { timeout: 5000 });
-      return () => window.cancelIdleCallback(id);
-    }
-    const timer = setTimeout(load, 3000);
-    return () => clearTimeout(timer);
-  }, [mapActions]);
-  useEffect(() => {
-    const onPop = () => setSpace(window.location.pathname === '/space');
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
-  const [snap, setSnap] = useState<SnapPoint>('peek');
+  // On a phone the feed and the open record share one sheet, each with its own height.
+  const [feedSnap, setFeedSnap] = useState<SnapPoint>('peek');
+  const [recordSnap, setRecordSnap] = useState<SnapPoint>('half');
   const [replay, setReplay] = useState(false);
   const [playhead, setPlayhead] = useState<number | null>(null);
   const [pausedEvents, setPausedEvents] = useState<Observation[] | null>(null);
-  const [hud, setHud] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [search, setSearch] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
-  // First visit: a short welcome once the map is up, with an optional tour.
-  // Until the visitor acts, the guide follows `firstVisit`; after that, their choice.
+  const [pick, setPick] = useState<Pick | null>(null);
+  const [hud, setHud] = useState(false);
+
+  // The map behind the space view is mounted only once the visitor has seen it,
+  // so opening /space directly does not download and start a second WebGL scene.
+  const [mapSeen, setMapSeen] = useState(!space);
+  if (path === '/' && !mapSeen) setMapSeen(true);
+
+  // First visit: one line of help once the map is up, with an optional tour.
   // A visitor who followed a link to one record came for that record.
-  const [firstVisit] = useState(
-    () => !guideSeen() && !new URLSearchParams(window.location.search).has('event'),
-  );
+  const [firstVisit] = useState(() => !guideSeen() && !linked);
   const [guideChoice, setGuide] = useState<GuideState | undefined>(undefined);
-  const guide =
-    guideChoice !== undefined ? guideChoice : firstVisit && mapActions && !space ? 'welcome' : null;
+  const guide = guideChoice !== undefined ? guideChoice : firstVisit && mapActions ? 'hint' : null;
+
+  const closeGuide = useCallback(() => {
+    markGuideSeen();
+    setGuide(null);
+  }, []);
+
+  const events = pausedEvents ?? live.events;
+  const queued = useMemo(() => {
+    if (!pausedEvents) return 0;
+    const known = new Set(pausedEvents.map((event) => event.event_uid));
+    return live.events.reduce((n, event) => n + (known.has(event.event_uid) ? 0 : 1), 0);
+  }, [live.events, pausedEvents]);
   const counts = useMemo(() => {
     const result: Partial<Record<DataClass, number>> = {};
-    for (const event of live.events) result[event.data_class] = (result[event.data_class] ?? 0) + 1;
+    for (const event of events) result[event.data_class] = (result[event.data_class] ?? 0) + 1;
     return result;
-  }, [live.events]);
-  const events = pausedEvents ?? live.events;
-  const queued = pausedEvents
-    ? live.events.filter((e) => !pausedEvents.some((p) => p.event_uid === e.event_uid)).length
-    : 0;
-  const visibleEvents = useMemo(
-    () =>
-      events.filter(
-        (event) =>
-          matchesFilters(event, { classes, search }) &&
-          (playhead === null || !replay || Date.parse(eventTime(event)) <= playhead),
-      ),
-    [events, classes, search, playhead, replay],
+  }, [events]);
+
+  // A switch for data nobody has would only raise questions.
+  const honeypot = !!counts.TEL || live.sources.some((source) => source.data_class === 'telemetry');
+  const offered = dataClasses.filter(
+    (code) => (code !== 'SIM' || classes.includes('SIM')) && (code !== 'TEL' || honeypot),
   );
-  const selection = visibleEvents.find((event) => event.event_uid === selected) ?? null;
-  // Reports link to `/?event=<uid>` so a row opens in the console.
-  const linkedEvent = useRef(new URLSearchParams(window.location.search).get('event'));
-  useEffect(() => {
-    const uid = linkedEvent.current;
-    if (!uid || !live.events.some((event) => event.event_uid === uid)) return;
-    linkedEvent.current = null;
-    setSelected(uid);
-    if (viewport.mobile) setSnap('full');
-  }, [live.events, viewport.mobile]);
+
+  // Typing stays instant: the box updates first and the lists catch up.
+  const query = useDeferredValue(search);
+  const matching = useMemo(
+    () => events.filter((event) => matchesFilters(event, { classes, search: query })),
+    [events, classes, query],
+  );
+  // Events are newest first, so replay shows everything from one index onwards.
+  // The list only changes when the playhead passes a record.
+  const from = replay && playhead !== null ? firstAtOrBefore(matching, playhead) : 0;
+  const visible = useMemo(() => (from ? matching.slice(from) : matching), [matching, from]);
+  const ordered = useMemo(
+    () => (sort === 'Severity' ? [...visible].sort((a, b) => b.severity - a.severity) : visible),
+    [visible, sort],
+  );
+
+  // The address names the open record. It stays open if a filter hides it or it
+  // ages out of the feed, and closes only when the visitor closes it.
+  const found = useMemo(
+    () => (linked ? (live.events.find((event) => event.event_uid === linked) ?? null) : null),
+    [live.events, linked],
+  );
+  const [held, setHeld] = useState<Observation | null>(null);
+  if (found && found !== held) setHeld(found);
+  const selection = found ?? (linked && held?.event_uid === linked ? held : null);
+  // A feed that is still loading may be the one that has it.
+  const loadingFeeds = live.sources.some((source) => sourceState(source, live.now) === 'Waiting');
+  const missing = !!linked && !selection && live.updatedAt !== null && !loadingFeeds;
+
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const select = useCallback(
+    (event: Observation) => {
+      if (!linked) returnFocus.current = document.activeElement as HTMLElement | null;
+      // Paused, or picked from a list a poll has since changed: it still opens.
+      setHeld(event);
+      setPick(null);
+      setRecordSnap('half');
+      navigate(`/?event=${encodeURIComponent(event.event_uid)}`, { replace: true });
+    },
+    [linked],
+  );
+  const closeRecord = useCallback(() => {
+    const uid = linked;
+    navigate('/', { replace: true });
+    // Back to the row that opened it, wherever that is now, so keyboard users
+    // do not start again from the top of the page.
+    requestAnimationFrame(() => {
+      const row = uid && document.querySelector<HTMLElement>(`[data-uid="${CSS.escape(uid)}"]`);
+      const opener = returnFocus.current?.isConnected ? returnFocus.current : null;
+      (row || opener || document.getElementById('main'))?.focus({ preventScroll: !row });
+      returnFocus.current = null;
+    });
+  }, [linked]);
+  const openFeed = () => {
+    if (linked) navigate('/', { replace: true });
+    if (viewport.mobile) setFeedSnap('half');
+    else setFeedOpen(true);
+  };
   const toggleClass = (code: DataClass) =>
     setClasses((previous) =>
       previous.includes(code) ? previous.filter((value) => value !== code) : [...previous, code],
     );
-  const selectEvent = useCallback(
-    (event: Observation) => {
-      setSelected(event.event_uid);
-      if (viewport.mobile) setSnap('full');
-      if (viewport.tablet) setFeedOpen(false);
-    },
-    [viewport.mobile, viewport.tablet],
-  );
-  const openFeed = () => {
-    setFeedOpen(true);
-    setCollapsed(false);
-    if (viewport.mobile) setSnap('half');
-    if (viewport.mobile || viewport.tablet) setSelected(null);
-  };
-  const closePanel = () => {
-    setSelected(null);
-    if (viewport.mobile) setSnap('peek');
-  };
   const clearFilters = () => {
     setClasses([...initialClasses]);
     setSearch('');
     setReplay(false);
-    setPlayhead(null);
   };
+  const startReplay = (on: boolean) => {
+    if (path !== '/') navigate('/');
+    setPlayhead(null);
+    setReplay(on);
+  };
+
   useEffect(() => {
+    if (path !== '/') return;
     const keydown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
+      // A dialog, menu or tooltip that closed on this Escape has already used it.
+      if (event.defaultPrevented) return;
       if (event.key === 'Escape') {
-        setSelected(null);
-        setFeedOpen(false);
-        // On a phone a closed detail must give the map back, not leave a
-        // full-height empty sheet over it.
-        setSnap('peek');
-        setSearchOpen(false);
-        setMoreOpen(false);
+        if (guide === 'tour') closeGuide();
+        else if (selection || missing) closeRecord();
+        else if (viewport.mobile && feedSnap !== 'peek') setFeedSnap('peek');
+        else if (feedOpen) setFeedOpen(false);
+        else if (guide === 'hint') closeGuide();
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+      const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && key === 'k') {
         event.preventDefault();
         setSearchOpen(true);
         return;
       }
-      if (
-        target.matches('input, textarea, select') ||
-        target.isContentEditable ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey
-      )
-        return;
-      if (event.shiftKey && event.key.toLowerCase() === 'p') {
-        event.preventDefault();
-        setHud((value) => !value);
-        return;
-      }
-      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
-      if (event.key.toLowerCase() === 'g')
-        setProjection((value) => (value === 'Flat' ? 'Globe' : 'Flat'));
-      if (['j', 'k'].includes(event.key.toLowerCase()) && visibleEvents.length) {
-        event.preventDefault();
-        const index = visibleEvents.findIndex((item) => item.event_uid === selected);
-        const next =
-          visibleEvents[
-            (index + (event.key.toLowerCase() === 'j' ? 1 : -1) + visibleEvents.length) %
-              visibleEvents.length
-          ]!;
-        selectEvent(next);
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (typing(event.target as HTMLElement)) return;
+      if (event.shiftKey && key === 'p') setHud((value) => !value);
+      else if (key === 'g') setProjection((value) => (value === 'Flat' ? 'Globe' : 'Flat'));
+      else if ((key === 'j' || key === 'k') && ordered.length) {
+        const at = ordered.findIndex((item) => item.event_uid === linked);
+        const step = key === 'j' ? 1 : -1;
+        const next = ordered[at < 0 ? 0 : Math.max(0, Math.min(ordered.length - 1, at + step))]!;
+        select(next);
         requestAnimationFrame(() =>
           document
-            .querySelector<HTMLButtonElement>(`[data-uid="${CSS.escape(next.event_uid)}"]`)
+            .querySelector(`[data-uid="${CSS.escape(next.event_uid)}"]`)
             ?.scrollIntoView({ block: 'nearest' }),
         );
-      }
+      } else return;
+      event.preventDefault();
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [selected, visibleEvents, selectEvent]);
+  }, [
+    path,
+    linked,
+    selection,
+    missing,
+    ordered,
+    select,
+    closeRecord,
+    feedOpen,
+    feedSnap,
+    viewport.mobile,
+    guide,
+    closeGuide,
+  ]);
   useEffect(() => {
-    document.title = `BreachScope | ${path === '/' ? 'Live Console' : (navigation.find(([, route]) => route === path)?.[0] ?? 'BreachScope')}`;
-  }, [path]);
-  const status = useSample
-    ? 'Sample data'
-    : live.error
-      ? 'Reconnecting'
-      : live.updatedAt === null
-        ? 'Connecting…'
-        : `Live · ${live.newIds.size} new in last poll · updated ${Math.max(0, Math.floor((live.now - live.updatedAt) / 1000))}s ago`;
+    const name = space
+      ? 'Space'
+      : path === '/'
+        ? 'Live Console'
+        : (navigation.find(([, route]) => route === path)?.[0] ?? 'Page not found');
+    document.title = `BreachScope | ${name}`;
+  }, [path, space]);
+
+  // While the space view covers the console, nothing behind it can be reached
+  // with the keyboard or a screen reader. Runs before the focus below, which an
+  // inert page would ignore.
+  const shell = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    shell.current?.toggleAttribute('inert', space);
+  }, [space]);
+
+  // A new page starts at its top with the keyboard inside it, as a page load would.
+  const lastPath = useRef(path);
+  useEffect(() => {
+    if (lastPath.current === path) return;
+    lastPath.current = path;
+    if (!space) document.getElementById('main')?.focus({ preventScroll: true });
+  }, [path, space]);
+
+  const feedStatus = {
+    sources: live.sources,
+    now: live.now,
+    updatedAt: live.updatedAt,
+    error: live.error,
+    attempt: live.attempt,
+    retry: live.retry,
+    sample: useSample,
+  };
   const feed = (
     <Feed
-      events={visibleEvents}
-      selected={selected}
-      onSelect={selectEvent}
-      onCollapse={
-        viewport.mobile
-          ? undefined
-          : () => {
-              setFeedOpen(false);
-              setCollapsed(true);
-            }
-      }
+      events={ordered}
+      sort={sort}
+      onSort={setSort}
+      selected={linked}
+      onSelect={select}
+      onCollapse={viewport.mobile ? undefined : () => setFeedOpen(false)}
       clearFilters={clearFilters}
+      loading={live.updatedAt === null && !live.error}
+      noRecords={events.length === 0}
+      failed={live.updatedAt === null && !!live.error}
       sample={useSample}
       paused={pausedEvents !== null}
       onPause={() => setPausedEvents((previous) => (previous ? null : live.events))}
       queued={queued}
-      mini={viewport.mobile && snap === 'peek'}
+      mini={viewport.mobile && feedSnap === 'peek'}
       newIds={live.newIds}
       now={live.now}
     />
   );
-  const panel = selection ? (
+  const panel = selection && (
     <EventPanel
       key={selection.event_uid}
       event={selection}
-      onClose={closePanel}
-      back={viewport.mobile}
+      sourceUrl={live.sources.find((source) => source.name === selection.source)?.url}
+      onClose={closeRecord}
+      onShow={
+        selection.coordinates && mapActions
+          ? () => {
+              setRecordSnap('half');
+              mapActions.show(selection.coordinates!);
+            }
+          : undefined
+      }
+      takeFocus={!viewport.desktop}
       sample={useSample}
       now={live.now}
     />
-  ) : null;
+  );
   return (
-    <TooltipPrimitive.Provider delayDuration={350}>
-      <div className={`app ${viewport.mobile ? 'is-mobile' : ''} ${replay ? 'is-replay' : ''}`}>
-        {/* Only the console waits for the map; text pages show their own skeletons. */}
-        {isConsole && (
-          <Intro
-            feedsLoaded={live.updatedAt !== null || live.error !== null}
-            mapReady={mapActions !== null || space || live.error !== null}
-            eventCount={live.events.length}
-          />
-        )}
-        {space && (
-          <div className="space-screen">
-            <Suspense fallback={null}>
-              <SpaceView reducedMotion={reducedMotion} onReturnToEarth={() => goToSpace(false)} />
+    <>
+      {space && (
+        <div className="space-screen">
+          <ErrorBoundary
+            fallback={(error) => (
+              <SpaceFallback
+                onBack={() => goBack('/')}
+                message={
+                  error instanceof DownloadError
+                    ? undefined
+                    : 'The space view stopped after an error.'
+                }
+              />
+            )}
+          >
+            <Suspense fallback={<SpaceLoading onBack={() => goBack('/')} />}>
+              <SpaceView reducedMotion={reducedMotion} onReturnToEarth={() => goBack('/')} />
             </Suspense>
-          </div>
-        )}
-        {isConsole && !space && (
-          <ArrivalToast
-            events={live.events}
-            newIds={live.newIds}
-            now={live.now}
-            // Quiet while someone reads a record or the guide, so it never covers them.
-            enabled={mapActions !== null && !replay && !selection && guide === null}
-            onSelect={selectEvent}
-          />
-        )}
+          </ErrorBoundary>
+        </div>
+      )}
+      <div ref={shell} className="app" onClick={followLink}>
         <a className="skip-link" href="#main">
           Skip to content
         </a>
         <TopBar
           path={path}
-          mobile={viewport.mobile}
-          tablet={viewport.tablet}
-          sample={useSample}
+          viewport={viewport}
           replay={replay}
-          onReplay={setReplay}
+          onReplay={startReplay}
           classes={classes}
           onToggleClass={toggleClass}
           onSearch={() => setSearchOpen(true)}
-          onFeed={openFeed}
-          status={status}
-          sources={live.sources}
-          now={live.now}
+          feedOpen={feedOpen}
+          onFeed={() =>
+            feedOpen && !(viewport.tablet && linked) ? setFeedOpen(false) : openFeed()
+          }
+          feedCount={visible.length}
+          status={feedStatus}
           counts={counts}
+          offered={offered}
           onGuide={() => setGuide('tour')}
         />
         {useSample && (
           <div className="sample-banner" role="status">
-            Sample data. Live feeds are not connected yet.
+            Sample data. Live feeds are not connected.
           </div>
         )}
-        {isConsole ? (
+        {isConsole && mapSeen && (
           <>
             <ConsoleView
               viewport={viewport}
-              selection={selection}
-              collapsed={collapsed}
+              covered={space}
+              hasSelection={selection !== null}
               feedOpen={feedOpen}
               feed={feed}
               panel={panel}
-              events={visibleEvents}
+              events={visible}
+              newIds={live.newIds}
               projection={projection}
               onProjection={setProjection}
               layers={layers}
               onLayers={setLayers}
               reducedMotion={reducedMotion}
-              selected={selected}
-              onSelect={selectEvent}
+              selection={selection}
+              onPick={(next) =>
+                next.events.length === 1 ? select(next.events[0]!) : setPick(next)
+              }
               mapActions={mapActions}
               onReady={setMapActions}
               openFeed={openFeed}
               classes={classes}
               toggleClass={toggleClass}
-              onSpace={() => goToSpace(true)}
+              onSpace={() => navigate('/space')}
               search={search}
               clearSearch={() => setSearch('')}
               hud={hud}
-              error={live.error}
-              updatedAt={live.updatedAt}
-              attempt={live.attempt}
-              retry={live.retry}
-              snap={snap}
-              onSnap={setSnap}
-              closePanel={closePanel}
-              honeypot={live.sources.some((source) => source.data_class === 'telemetry')}
+              status={feedStatus}
+              missing={missing}
+              onDismissMissing={closeRecord}
+              hint={
+                guide === 'hint' && !selection ? (
+                  <Hint onTour={() => setGuide('tour')} onSkip={closeGuide} />
+                ) : null
+              }
+              toast={
+                <ArrivalToast
+                  events={visible}
+                  newIds={live.newIds}
+                  now={live.now}
+                  // Quiet while someone reads something it would cover.
+                  enabled={
+                    !space &&
+                    !replay &&
+                    !pausedEvents &&
+                    !selection &&
+                    guide === null &&
+                    !(viewport.mobile && feedSnap !== 'peek')
+                  }
+                  onSelect={select}
+                />
+              }
+              snap={selection ? recordSnap : feedSnap}
+              onSnap={selection ? setRecordSnap : setFeedSnap}
+              closePanel={closeRecord}
+              honeypot={honeypot}
+              offered={offered}
             />
-            {!viewport.mobile && !replay && !timelineOpen && (
-              <div className="timeline-toggle">
-                <Button variant="ghost" onClick={() => setTimelineOpen(true)} data-tour="timeline">
-                  <ChevronUp aria-hidden="true" />
-                  Show timeline
-                </Button>
-              </div>
-            )}
-            {((!viewport.mobile && (timelineOpen || replay)) || (viewport.mobile && replay)) && (
-              <TimelineBar
-                events={events.filter((event) => matchesFilters(event, { classes, search }))}
-                now={live.now}
-                sample={useSample}
-                replay={replay}
-                mobile={viewport.mobile}
-                onReplay={setReplay}
-                onPlayhead={setPlayhead}
-                onHide={replay ? undefined : () => setTimelineOpen(false)}
-              />
-            )}
+            <TimelineBar
+              events={matching}
+              now={live.now}
+              sample={useSample}
+              open={timelineOpen}
+              onOpen={setTimelineOpen}
+              replay={replay}
+              mobile={viewport.mobile}
+              onReplay={startReplay}
+              onPlayhead={setPlayhead}
+              onPick={(next) =>
+                next.events.length === 1 ? select(next.events[0]!) : setPick(next)
+              }
+            />
           </>
-        ) : (
+        )}
+        {!isConsole && (
           <Pages
             path={path}
             events={live.events}
             sources={live.sources}
             now={live.now}
-            loading={live.updatedAt === null && live.error === null}
+            loaded={live.updatedAt !== null}
+            error={live.error}
+            retry={live.retry}
           />
         )}
         <ConsoleDialogs
           mobile={viewport.mobile}
           path={path}
           replay={replay}
-          onReplay={setReplay}
+          onReplay={startReplay}
           moreOpen={moreOpen}
           onMore={setMoreOpen}
+          onGuide={() => {
+            // The tour looks for its controls when it opens, so they come first.
+            flushSync(() => {
+              setMoreOpen(false);
+              navigate('/');
+            });
+            setGuide('tour');
+          }}
           searchOpen={searchOpen}
           onSearchOpen={setSearchOpen}
           search={search}
           onSearch={setSearch}
           classes={classes}
+          offered={offered}
           toggleClass={toggleClass}
-          events={visibleEvents}
-          onSelect={selectEvent}
+          clearFilters={clearFilters}
+          events={visible}
+          now={live.now}
+          onSelect={select}
           openFeed={openFeed}
         />
-        {isConsole && !space && <Onboarding state={guide} onState={setGuide} />}
+        {pick && (
+          <RecordPicker
+            pick={pick}
+            now={live.now}
+            onSelect={select}
+            onClose={() => setPick(null)}
+          />
+        )}
+        {path === '/' && guide === 'tour' && <Tour onDone={closeGuide} />}
         <div className="sr-only" role="status" aria-live="polite">
-          {live.newIds.size > 0 ? `${live.newIds.size} new events` : ''}
+          {live.newIds.size > 0 ? `${live.newIds.size} new records` : ''}
         </div>
       </div>
-    </TooltipPrimitive.Provider>
+    </>
   );
 }

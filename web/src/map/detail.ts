@@ -211,7 +211,7 @@ export function detailLabels(t: Tokens): LayerSpecification[] {
       type: 'symbol',
       source: 'detail',
       'source-layer': 'water_name',
-      minzoom: 2,
+      minzoom: 3,
       layout: {
         'text-field': name,
         'text-font': FONT_ITALIC,

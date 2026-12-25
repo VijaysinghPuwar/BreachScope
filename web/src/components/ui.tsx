@@ -1,39 +1,30 @@
 import {
   forwardRef,
-  useId,
   useRef,
-  useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import * as Popover from '@radix-ui/react-popover';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowDown, ArrowUp, ChevronDown, Inbox, Info, LoaderCircle, X } from 'lucide-react';
+import { Inbox, Info, X } from 'lucide-react';
+import { useReturnFocus } from '../lib/useReturnFocus';
 import { classNames, severityLabels, type DataClass, type Severity } from '../data/events';
 
 export const Button = forwardRef<
   HTMLButtonElement,
   ButtonHTMLAttributes<HTMLButtonElement> & {
-    variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
-    loading?: boolean;
+    variant?: 'primary' | 'secondary' | 'ghost';
     iconOnly?: boolean;
   }
->(function Button(
-  { variant = 'secondary', loading, iconOnly, className = '', children, disabled, ...props },
-  ref,
-) {
+>(function Button({ variant = 'secondary', iconOnly, className = '', children, ...props }, ref) {
   return (
     <button
       ref={ref}
       type="button"
       className={`button button-${variant} ${iconOnly ? 'icon-button' : ''} ${className}`}
-      disabled={disabled || loading}
-      aria-busy={loading || undefined}
       {...props}
     >
-      {loading && <LoaderCircle className="spin" />}
       {children}
     </button>
   );
@@ -138,82 +129,6 @@ export function SeverityGlyph({ level, compact = false }: { level: Severity; com
     </span>
   );
 }
-export function MetricTile({
-  label,
-  value,
-  delta,
-  points,
-}: {
-  label: string;
-  value: string;
-  delta: string;
-  points: number[];
-}) {
-  const low = Math.min(...points),
-    span = Math.max(...points) - low || 1;
-  const spark = points
-    .map((p, i) => `${1 + (i / (points.length - 1)) * 70},${22 - ((p - low) / span) * 20}`)
-    .join(' ');
-  return (
-    <div className="metric-tile">
-      <span className="caption text-secondary">{label}</span>
-      <div className="metric-value">
-        <span className="metric">{value}</span>
-        <svg width="72" height="24" viewBox="0 0 72 24" aria-hidden="true">
-          <polyline points={spark} fill="none" stroke="currentColor" strokeWidth="1.25" />
-        </svg>
-      </div>
-      <span className="metric-delta">
-        {delta.startsWith('-') ? <ArrowDown /> : <ArrowUp />}
-        {delta}
-        <span className="sr-only"> vs previous 15 minutes</span>
-      </span>
-    </div>
-  );
-}
-export function PanelSection({
-  title,
-  children,
-  count,
-}: {
-  title: string;
-  children: ReactNode;
-  count?: number;
-}) {
-  const [open, setOpen] = useState(true);
-  const id = useId();
-  return (
-    <section className="panel-section">
-      <h3>
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={id}
-          onClick={() => setOpen(!open)}
-        >
-          {title}
-          {count !== undefined && <span className="text-tertiary">{count}</span>}
-          <ChevronDown className={open ? '' : 'rotate-closed'} />
-        </button>
-      </h3>
-      <div id={id} hidden={!open} className="section-content">
-        {children}
-      </div>
-    </section>
-  );
-}
-export function Tooltip({ content, children }: { content: ReactNode; children: ReactNode }) {
-  return (
-    <TooltipPrimitive.Root>
-      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
-      <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Content className="tooltip" sideOffset={6}>
-          {content}
-        </TooltipPrimitive.Content>
-      </TooltipPrimitive.Portal>
-    </TooltipPrimitive.Root>
-  );
-}
 export function PopoverPanel({
   trigger,
   label,
@@ -257,12 +172,15 @@ export function Modal({
   children: ReactNode;
   className?: string;
 }) {
+  const returnFocus = useReturnFocus();
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-overlay" />
         <Dialog.Content
-          aria-describedby={description ? undefined : undefined}
+          {...returnFocus}
+          // Without a description Radix asks for an explicit undefined.
+          {...(!description && { 'aria-describedby': undefined })}
           className={`modal ${className}`}
         >
           <div className="modal-heading">
@@ -321,7 +239,6 @@ export function BottomSheet({
   onSnap,
   children,
   label,
-  portrait = false,
   tour,
 }: {
   tour?: string;
@@ -329,17 +246,12 @@ export function BottomSheet({
   onSnap(value: SnapPoint): void;
   children: ReactNode;
   label: string;
-  portrait?: boolean;
 }) {
   const start = useRef(0);
   const dragging = useRef(false);
   const snaps: SnapPoint[] = ['peek', 'half', 'full'];
   return (
-    <section
-      className={`bottom-sheet snap-${snap} ${portrait ? 'portrait-sheet' : ''}`}
-      aria-label={label}
-      data-tour={tour}
-    >
+    <section className={`bottom-sheet snap-${snap}`} aria-label={label} data-tour={tour}>
       <button
         className="sheet-handle"
         type="button"

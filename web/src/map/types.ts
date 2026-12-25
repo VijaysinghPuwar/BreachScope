@@ -1,19 +1,26 @@
+import type { Observation, Position } from '../data/events';
 export type Projection = 'Flat' | 'Globe';
+/** Records found under one click, and where on the page it was. */
+export interface Pick {
+  events: Observation[];
+  x: number;
+  y: number;
+}
 export const layerDefinitions = [
-  ['arcs', 'Arcs', 'Exact source and target'],
-  ['points', 'Points', 'TEL sources, IOC'],
-  ['density', 'Hex density', 'Events per cell'],
+  ['arcs', 'Arcs', 'Attacks on our own sensor'],
+  ['points', 'Reported addresses', 'Dots at a city, shading for a whole country'],
   ['sensors', 'Sensors', 'Configured coordinates'],
-  ['accuracy', 'Accuracy rings', 'True radius in km'],
+  ['accuracy', 'Accuracy rings', 'When a source publishes a radius'],
   ['borders', 'Country borders', 'Natural Earth'],
   ['graticule', 'Graticule', 'Globe only'],
 ] as const;
+/** Dot size on the map, by severity. Colour alone would not reach everyone. */
+export const pointRadius = [3, 3.5, 4.25, 5.25, 6.25] as const;
 export type LayerKey = (typeof layerDefinitions)[number][0];
 export type Layers = Record<LayerKey, boolean>;
 export const defaultLayers: Layers = {
   arcs: true,
   points: true,
-  density: false,
   sensors: true,
   accuracy: true,
   borders: true,
@@ -23,4 +30,6 @@ export const defaultLayers: Layers = {
 export interface MapActions {
   zoom(delta: number): void;
   reset(): void;
+  /** Moves the camera to a record. Only ever called by the visitor's own click. */
+  show(position: Position): void;
 }

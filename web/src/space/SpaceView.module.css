@@ -33,22 +33,6 @@
   height: 100%;
   pointer-events: none;
 }
-.fallback {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: grid;
-  place-content: center;
-  gap: var(--space-1);
-  padding: var(--space-6);
-  text-align: center;
-  color: var(--text-secondary);
-}
-.fallbackTitle {
-  margin: 0;
-  color: var(--text-primary);
-  font-weight: 600;
-}
 .srOnly {
   position: absolute;
   width: 1px;
@@ -345,6 +329,10 @@
   color: var(--text-secondary);
 }
 
+.touchHint {
+  display: none;
+}
+
 @media (pointer: coarse) {
   .button,
   .iconButton {
@@ -379,6 +367,13 @@
   }
   .hint {
     display: none;
+  }
+  .touchHint {
+    display: block;
+    margin: 0;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--text-tertiary);
   }
   /* Clear the planet bar, time controls and the wrapped note below. */
   .side {

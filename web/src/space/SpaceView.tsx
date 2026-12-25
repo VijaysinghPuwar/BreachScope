@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
-import { Globe2, List, Minus, Pause, Play, Plus, X } from 'lucide-react';
+import { ArrowLeft, List, Minus, Pause, Play, Plus, X } from 'lucide-react';
 import { objectById, isFocusable, type SpaceObject } from './data';
 import { SpaceEngine, type FrameInfo, type Palette } from './engine';
 import {
@@ -18,6 +18,7 @@ import {
   scaleIndex,
 } from './scale';
 import { length, sub } from './astro';
+import { SpaceFallback } from '../components/SpaceFallback';
 import styles from './SpaceView.module.css';
 
 export interface SpaceViewProps {
@@ -167,6 +168,7 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
     const overlay = overlayRef.current;
     const root = rootRef.current;
     if (!stage || !overlay || !root) return;
+    root.focus({ preventScroll: true }); // so Escape and the arrows work at once
     let engine: SpaceEngine;
     const tick = (now: number) => {
       const eng = engineRef.current;
@@ -411,6 +413,14 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
     .filter((object): object is SpaceObject => object !== undefined)
     .sort((a, b) => a.distanceM - b.distanceM);
 
+  // Its controls would do nothing, so only the way back is offered.
+  if (!webgl)
+    return (
+      <SpaceFallback
+        onBack={onReturnToEarth}
+        message="This device can't draw the 3D space view. WebGL is turned off or not supported in this browser."
+      />
+    );
   return (
     <div
       ref={rootRef}
@@ -425,7 +435,6 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
       data-outer={outer.toFixed(2)}
       data-focus={focusId}
       data-ready={ready ? 'true' : 'false'}
-      data-webgl={webgl ? 'true' : 'false'}
     >
       <div
         ref={stageRef}
@@ -439,18 +448,13 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
       />
       <canvas ref={overlayRef} className={styles.overlay} aria-hidden="true" />
 
-      {!webgl && (
-        <div className={styles.fallback} role="alert">
-          <p className={styles.fallbackTitle}>This device can&apos;t draw the 3D space view.</p>
-          <p>WebGL is turned off or not supported in this browser.</p>
-        </div>
-      )}
-
       <div className={styles.header}>
         <h2 className={styles.title}>{scaleName}</h2>
         <p className={styles.definition} aria-live="polite">
-          {scaleName} · {scale.definition}
+          <span className={styles.srOnly}>{scaleName}: </span>
+          {scale.definition}
         </p>
+        <p className={styles.touchHint}>Drag to turn, pinch to zoom, tap for details.</p>
         <nav aria-label="Scales" className={styles.scales}>
           <ol>
             {SCALES.map((item, position) => (
@@ -489,8 +493,8 @@ export default function SpaceView({ onReturnToEarth, reducedMotion }: SpaceViewP
           <Minus aria-hidden="true" />
         </button>
         <button type="button" className={styles.button} onClick={onReturnToEarth}>
-          <Globe2 aria-hidden="true" />
-          <span>Back to Earth</span>
+          <ArrowLeft aria-hidden="true" />
+          <span>Back to map</span>
         </button>
       </div>
 

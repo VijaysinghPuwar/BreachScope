@@ -16,7 +16,7 @@ Zoom out past the globe in 3D: Earth and Moon, the Solar System, nearby stars, t
 - `particles.ts`: seeded point clouds for the Milky Way model, the belts and galaxy clusters.
 - `textures.ts`: procedural planet, ring and galaxy textures drawn with Canvas 2D, so there are no image downloads.
 - `textures.worker.ts` and `textureSource.ts`: draw those textures in a Web Worker (OffscreenCanvas) and cache them for the session. Without worker support they are drawn on the main thread in idle time.
-- `SpaceView.tsx`: the React shell (controls, cards, time, keyboard).
+- `SpaceView.tsx`: the React shell (controls, cards, time, keyboard). Without WebGL it shows only a message and the way back.
 
 ## How it works
 

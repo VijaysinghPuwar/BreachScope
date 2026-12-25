@@ -1,218 +1,250 @@
-import { metrics, relativeTime } from '../lib/live';
-import { useMemo, useRef, useState } from 'react';
-import { ListFilter, PanelLeftClose, Pause, Play } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { PanelLeftClose, Pause, Play, Rows3 } from 'lucide-react';
 import { eventTime, utc, type Observation } from '../data/events';
-import { Button, Chip, EmptyState, SeverityGlyph } from './ui';
+import { subject } from '../lib/describe';
+import { metrics, relativeTime } from '../lib/live';
+import { Button, EmptyState, SeverityGlyph, Skeleton } from './ui';
 
 // Rendering thousands of rows makes every update slow; the newest page is
 // what people read, and the rest is one click away.
 const PAGE = 150;
+/** What the closed sheet on a phone has room for. */
+const PEEK = 2;
 
-export function FeedRow({
+export type Sort = 'Newest' | 'Severity';
+
+// Takes the finished age text rather than the clock, so a tick re-renders only
+// the rows whose text changed.
+const FeedRow = memo(function FeedRow({
   event,
   selected,
-  compact = false,
   isNew,
-  now,
+  age,
   onSelect,
 }: {
   event: Observation;
   selected: boolean;
-  compact?: boolean;
   isNew: boolean;
-  now: number;
+  age: string;
   onSelect(event: Observation): void;
 }) {
-  const detail = (
-    event.data_class === 'KEV'
-      ? [event.attrs?.cve ?? event.src, event.attrs?.vendor, event.attrs?.product]
-      : event.pair
-        ? [
-            `${event.attrs?.origin_name} → ${event.attrs?.target_name}`,
-            `${Number(event.attrs?.share_percent ?? 0).toFixed(1)}% of attack traffic`,
-          ]
-        : event.data_class === 'BRCH'
-          ? [
-              event.attrs?.organisation,
-              `${Number(event.attrs?.records ?? 0).toLocaleString('en-US')} accounts`,
-              event.attrs?.breach_date && `breached ${event.attrs.breach_date}`,
-            ]
-          : [event.src, event.asn, event.country_code, event.attrs?.malware]
-  )
-    .filter(Boolean)
-    .join(' · ');
+  const { title, detail, code } = subject(event);
   return (
     <button
       type="button"
-      className={`feed-row ${selected ? 'selected' : ''} ${compact ? 'compact' : ''} ${isNew ? 'is-new' : ''}`}
+      className={`feed-row ${selected ? 'selected' : ''} ${isNew ? 'is-new' : ''}`}
       data-uid={event.event_uid}
       aria-pressed={selected}
-      data-seq={event.seq}
       onClick={() => onSelect(event)}
     >
-      <span className="feed-primary">
-        <SeverityGlyph level={event.severity} compact />
-        <span className="feed-category">{event.category}</span>
-        <Chip code={event.data_class} />
+      <SeverityGlyph level={event.severity} compact />
+      <span className={`feed-title ${code ? 'mono' : ''}`} title={title}>
+        {title}
       </span>
-      <span className="feed-detail mono" title={detail}>
+      <time dateTime={eventTime(event)} title={`${utc(eventTime(event))} UTC`}>
+        {age}
+      </time>
+      <span className="feed-detail" title={detail}>
         {detail}
       </span>
-      <span className="feed-time mono">
-        <time dateTime={eventTime(event)}>{utc(eventTime(event))}</time>
-        <span className="feed-severity">{relativeTime(eventTime(event), now)}</span>
-      </span>
+      <span className="feed-source">{event.source}</span>
     </button>
   );
-}
+});
+
 export function Feed({
   events,
+  sort,
+  onSort,
   selected,
   onSelect,
   onCollapse,
   clearFilters,
+  loading,
+  noRecords,
+  failed,
   sample,
   paused,
   onPause,
-  queued = 0,
+  queued,
   mini = false,
   newIds,
   now,
 }: {
+  /** Already filtered and in display order. */
   events: Observation[];
+  sort: Sort;
+  onSort(value: Sort): void;
   selected: string | null;
   onSelect(event: Observation): void;
   onCollapse?(): void;
   clearFilters(): void;
+  loading: boolean;
+  /** Nothing has arrived from any feed, so no filter is to blame. */
+  noRecords: boolean;
+  failed: boolean;
   sample: boolean;
   paused: boolean;
   onPause(): void;
-  queued?: number;
+  queued: number;
   mini?: boolean;
-  newIds: Set<string>;
+  newIds: ReadonlySet<string>;
   now: number;
 }) {
-  const [sort, setSort] = useState('Newest');
   const [compact, setCompact] = useState(false);
+  const [pages, setPages] = useState(1);
   const list = useRef<HTMLUListElement>(null);
-  const [limit, setLimit] = useState(PAGE);
-  const sorted = useMemo(
-    () =>
-      [...events].sort((a, b) =>
-        sort === 'Severity'
-          ? b.severity - a.severity || b.seq - a.seq
-          : Date.parse(eventTime(b)) - Date.parse(eventTime(a)),
-      ),
-    [events, sort],
+  // Set when the arrow keys run off the end, to focus the first row of the page that loads.
+  const focusAt = useRef<number | null>(null);
+  const totals = useMemo(() => metrics(events, now), [events, now]);
+
+  // J and K can walk past the rows on screen, so the open record's page is always loaded.
+  const at = useMemo(
+    () => (selected ? events.findIndex((event) => event.event_uid === selected) : -1),
+    [events, selected],
   );
+  const limit = mini ? PEEK : PAGE * Math.max(pages, Math.ceil((at + 1) / PAGE));
+  const rows = events.slice(0, limit);
+  const rest = events.length - rows.length;
+
+  useEffect(() => {
+    if (focusAt.current === null) return;
+    list.current?.querySelectorAll<HTMLElement>('.feed-row')[focusAt.current]?.focus();
+    focusAt.current = null;
+  }, [limit]);
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = [...(list.current?.querySelectorAll<HTMLElement>('.feed-row') ?? [])];
+    const current = buttons.indexOf(document.activeElement as HTMLElement);
+    if (event.key === 'ArrowDown' && current === buttons.length - 1 && rest > 0) {
+      focusAt.current = current + 1;
+      setPages(Math.floor(limit / PAGE) + 1);
+      return;
+    }
+    const next = { Home: 0, End: buttons.length - 1, ArrowUp: current - 1, ArrowDown: current + 1 }[
+      event.key
+    ]!;
+    buttons[Math.max(0, Math.min(buttons.length - 1, next))]?.focus();
+  };
+
   return (
-    <div className={`feed ${mini ? 'feed-mini' : ''}`}>
-      <div className="feed-heading">
-        <div>
-          <h2>Feed</h2>
-          <span className="caption text-secondary">{events.length.toLocaleString()} events</span>
+    <div className={`feed ${compact ? 'feed-compact' : ''}`}>
+      {!mini && (
+        <>
+          <div className="feed-heading">
+            <h2>Feed</h2>
+            <span className="caption text-secondary">
+              {events.length.toLocaleString('en-US')} records{sample ? ' · Sample data' : ''}
+            </span>
+            <Button
+              variant="ghost"
+              iconOnly
+              aria-label={paused ? 'Resume feed' : 'Pause feed'}
+              aria-pressed={paused}
+              onClick={onPause}
+            >
+              {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
+            </Button>
+            {onCollapse && (
+              <Button variant="ghost" iconOnly aria-label="Collapse feed" onClick={onCollapse}>
+                <PanelLeftClose aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+          <dl className="feed-totals">
+            {totals.map(({ label, value, window }) => (
+              <div key={label}>
+                <dt>
+                  {label}
+                  {window && <span className="text-tertiary"> {window}</span>}
+                </dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="feed-toolbar">
+            <label>
+              <span className="sr-only">Sort records</span>
+              <select value={sort} onChange={(event) => onSort(event.target.value as Sort)}>
+                <option value="Newest">Newest first</option>
+                <option value="Severity">Most severe first</option>
+              </select>
+            </label>
+            <Button
+              variant="ghost"
+              iconOnly
+              aria-label="Compact rows"
+              aria-pressed={compact}
+              onClick={() => setCompact(!compact)}
+            >
+              <Rows3 aria-hidden="true" />
+            </Button>
+          </div>
+          {paused && (
+            <Button className="resume-feed" onClick={onPause}>
+              {queued
+                ? `Paused · ${queued.toLocaleString('en-US')} new · Resume`
+                : 'Paused · Resume'}
+            </Button>
+          )}
+        </>
+      )}
+      {loading ? (
+        <div className="feed-loading" role="status" aria-label="Loading records">
+          {Array.from({ length: mini ? PEEK : 8 }, (_, i) => (
+            <Skeleton key={i} />
+          ))}
         </div>
-        <div className="row-actions">
-          <Button
-            variant="ghost"
-            iconOnly
-            aria-label={paused ? 'Resume feed' : 'Pause feed'}
-            aria-pressed={paused}
-            onClick={onPause}
-          >
-            {paused ? <Play /> : <Pause />}
-          </Button>
-          {onCollapse && (
-            <Button variant="ghost" iconOnly aria-label="Collapse feed" onClick={onCollapse}>
-              <PanelLeftClose />
+      ) : events.length === 0 ? (
+        failed ? (
+          <p className="feed-note text-secondary">
+            The feed could not be loaded. Retrying automatically.
+          </p>
+        ) : noRecords ? (
+          <p className="feed-note text-secondary">
+            No feed has sent any records yet. <a href="/status">See each feed</a>
+          </p>
+        ) : mini ? (
+          <p className="feed-note text-secondary">No records match these filters.</p>
+        ) : (
+          <EmptyState action={<Button onClick={clearFilters}>Clear filters</Button>}>
+            No records match these filters.
+          </EmptyState>
+        )
+      ) : (
+        <div className="feed-scroll">
+          <ul ref={list} aria-label="Records" onKeyDown={onKeyDown}>
+            {rows.map((event) => (
+              <li key={event.event_uid}>
+                <FeedRow
+                  event={event}
+                  selected={selected === event.event_uid}
+                  isNew={newIds.has(event.event_uid)}
+                  age={relativeTime(eventTime(event), now)}
+                  onSelect={onSelect}
+                />
+              </li>
+            ))}
+          </ul>
+          {!mini && rest > 0 && (
+            <Button
+              variant="ghost"
+              className="feed-more"
+              onClick={() => setPages(Math.floor(limit / PAGE) + 1)}
+            >
+              Show {Math.min(PAGE, rest).toLocaleString('en-US')} more of{' '}
+              {rest.toLocaleString('en-US')}
             </Button>
           )}
         </div>
-      </div>
-      <div className="metrics-grid">
-        {metrics(events, now).map((counter) => (
-          <div className="metric-tile" key={counter.label}>
-            <span className="caption text-secondary">{counter.label}</span>
-            <span className="metric">{counter.value}</span>
-            {counter.window && <span className="caption text-tertiary">{counter.window}</span>}
-          </div>
-        ))}
-      </div>
-      <div className="feed-toolbar">
-        <span className="caption text-tertiary">{sample ? 'Sample data' : 'Events'} · UTC</span>
-        <label className="select-label">
-          <span className="sr-only">Sort events</span>
-          <select value={sort} onChange={(event) => setSort(event.target.value)}>
-            <option>Newest</option>
-            <option>Severity</option>
-          </select>
-        </label>
-        <Button
-          variant="ghost"
-          iconOnly
-          aria-label="Compact feed"
-          aria-pressed={compact}
-          onClick={() => setCompact(!compact)}
-        >
-          <ListFilter />
-        </Button>
-      </div>
-      {paused && (
-        <Button className="resume-feed" onClick={onPause}>
-          {queued ? `${queued} new · Resume` : 'Resume'}
-        </Button>
       )}
-      <ul
-        ref={list}
-        className="feed-list"
-        aria-label="Events"
-        onKeyDown={(event) => {
-          if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-          event.preventDefault();
-          const buttons = [
-            ...(list.current?.querySelectorAll<HTMLButtonElement>('.feed-row') ?? []),
-          ];
-          const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-          const next =
-            event.key === 'Home'
-              ? 0
-              : event.key === 'End'
-                ? buttons.length - 1
-                : Math.max(
-                    0,
-                    Math.min(buttons.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)),
-                  );
-          buttons[next]?.focus();
-        }}
-      >
-        {sorted.slice(0, limit).map((event) => (
-          <li key={event.event_uid}>
-            <FeedRow
-              event={event}
-              selected={selected === event.event_uid}
-              isNew={newIds.has(event.event_uid)}
-              now={now}
-              compact={compact}
-              onSelect={onSelect}
-            />
-          </li>
-        ))}
-      </ul>
-      {sorted.length > limit && (
-        <Button variant="ghost" className="feed-more" onClick={() => setLimit((n) => n + PAGE)}>
-          Show {Math.min(PAGE, sorted.length - limit).toLocaleString('en-US')} more of{' '}
-          {(sorted.length - limit).toLocaleString('en-US')}
-        </Button>
+      {!mini && onCollapse && (
+        <p className="feed-footer caption text-tertiary">
+          <kbd>J</kbd> <kbd>K</kbd> next, previous
+        </p>
       )}
-      {!events.length && (
-        <EmptyState action={<Button onClick={clearFilters}>Clear filters</Button>}>
-          No events match these filters.
-        </EmptyState>
-      )}
-      <div className="feed-footer caption text-tertiary">
-        {sample ? 'Sample data · ' : ''}
-        <span className="mono">J / K</span> next / previous
-      </div>
     </div>
   );
 }

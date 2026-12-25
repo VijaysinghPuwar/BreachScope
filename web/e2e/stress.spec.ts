@@ -85,7 +85,7 @@ async function heapMB(page: Page) {
 
 test('survives thirty heavy polls with constant interaction', async ({ page }) => {
   test.setTimeout(240_000);
-  // Recent timestamps so ambient ripples and relative times behave as live.
+  // Recent timestamps, so arrivals and relative times behave as live.
   const base = Date.now() - 5 * 60_000;
   let poll = 0;
   await page.route('**/api/live', (route) => route.fulfill({ json: liveResponse(poll++, base) }));
@@ -126,7 +126,7 @@ test('survives thirty heavy polls with constant interaction', async ({ page }) =
 
     const toast = page.locator('.arrival-toast');
     if (await toast.isVisible()) {
-      if ((await toast.textContent())?.includes('New breach disclosed')) sawBreach = true;
+      if ((await toast.textContent())?.includes('New breach listed')) sawBreach = true;
       await toast.locator('.arrival-body').click();
       await page.keyboard.press('Escape');
     }

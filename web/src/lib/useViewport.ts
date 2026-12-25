@@ -12,6 +12,7 @@ export function useViewport() {
     height,
     mobile: width < 768,
     tablet: width >= 768 && width < 1280,
+    desktop: width >= 1280,
     portrait: width >= 768 && width < 1024 && height > width,
   };
 }

@@ -25,9 +25,37 @@
     <meta property="og:image:alt" content="BreachScope logo, a crosshair on a dark tile" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://breachscope-live.vercel.app/og-image.png" />
+    <style>
+      /* Shown until the script has loaded, in the place where the real header appears. */
+      .boot {
+        height: 100vh;
+        background: #0e1013;
+      }
+      .boot > div {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 48px;
+        padding: 0 16px;
+        box-sizing: border-box;
+        color: #e4e6e9;
+        background: #14171b;
+        border-bottom: 1px solid #2e343b;
+        font:
+          600 16px/24px Inter,
+          system-ui,
+          sans-serif;
+        letter-spacing: -0.02em;
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot">
+        <div><img src="/favicon.svg" width="22" height="22" alt="" />BreachScope</div>
+      </div>
+    </div>
+    <noscript>BreachScope needs JavaScript to draw the map and load the feeds.</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

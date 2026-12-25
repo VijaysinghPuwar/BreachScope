@@ -16,8 +16,10 @@ const toDegrees = geoEquirectangular()
   .scale(180 / Math.PI)
   .translate([0, 0])
   .precision(0);
+// Projecting turns the 0.001 degree grid into long floats that only add bytes.
+const round = (value) => Math.round(value * 1000) / 1000;
 const flipY = (geometry) => {
-  const walk = (c) => (typeof c[0] === 'number' ? [c[0], -c[1]] : c.map(walk));
+  const walk = (c) => (typeof c[0] === 'number' ? [round(c[0]), round(-c[1])] : c.map(walk));
   return geometry && { ...geometry, coordinates: walk(geometry.coordinates) };
 };
 // d3 reads polygon rings clockwise (its spherical convention); GeoJSON files
@@ -136,7 +138,7 @@ const labels = {
         name: f.properties.name,
         area: Math.round(geoArea(f) * 1e4),
       },
-      geometry: { type: 'Point', coordinates: geoCentroid(largestPart(f.geometry)) },
+      geometry: { type: 'Point', coordinates: geoCentroid(largestPart(f.geometry)).map(round) },
     })),
 };
 await writeFile(
