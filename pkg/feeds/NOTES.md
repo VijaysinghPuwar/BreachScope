@@ -18,6 +18,8 @@ The refresh runs on its own context, not the visitor's. If the visitor leaves, t
 ## Feeds that need a key
 abuse.ch answers keyless ThreatFox and URLhaus exports with `410 Gone` since October 2026. Set `ABUSECH_AUTH_KEY` (free, from auth.abuse.ch) to turn them on. Without it the source is `Disabled`: nothing is requested, and `/api/live` says why in `disabled`, so the site shows the feed as off instead of failing. The key is part of the export URL, so `publicError` removes the URL and the key from any error before it can reach a visitor.
 
+Cloudflare Radar works the same way with `CLOUDFLARE_API_TOKEN`, which goes in a header. Vercel fixes environment variables when it deploys, so a variable removed today disappears from the site at the next deployment, not at once.
+
 ## Partial snapshots
 On a cold start the first visitor waits for every feed, up to `liveWait`. If one is slow, the snapshot is served without it and marked `Partial`, which gives it a short cache time. The CDN then fetches the full one in the background, so nobody waits for the slow feed twice.
 

@@ -15,6 +15,10 @@
       "destination": "/api/index"
     },
     {
+      "source": "/assets/(.*)",
+      "destination": "/api/index"
+    },
+    {
       "source": "/((?!api/|assets/).*)",
       "destination": "/index.html"
     }

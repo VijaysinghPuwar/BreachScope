@@ -115,9 +115,14 @@ func TestEmptyPageIsArrayNotNull(t *testing.T) {
 }
 
 func TestUnknownRouteIsJSON404(t *testing.T) {
-	rec, body := do(t, newTestRouter(nil), "/api/nope")
-	if rec.Code != 404 || body["error"] != "not found" {
-		t.Fatalf("status %d body %v", rec.Code, body)
+	for _, path := range []string{"/api/nope", "/assets/gone-123.js"} {
+		rec, body := do(t, newTestRouter(nil), path)
+		if rec.Code != 404 || body["error"] != "not found" {
+			t.Errorf("%s: got %d %v", path, rec.Code, body)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: a 404 must not be cached, got %q", path, cc)
+		}
 	}
 }
 

@@ -82,13 +82,10 @@ func Default() []Source {
 	}
 }
 
-// Enabled returns the default sources plus any that need a key the
-// deployment has (Cloudflare Radar needs CLOUDFLARE_API_TOKEN).
+// Enabled returns every public source, with those that lack a key marked as
+// off, plus our own sensor when it is configured.
 func Enabled() []Source {
-	sources := Default()
-	if radar, ok := radarSource(); ok {
-		sources = append(sources, radar)
-	}
+	sources := append(Default(), radarSource())
 	if sensor, ok := sensorSource(); ok {
 		sources = append(sources, sensor)
 	}

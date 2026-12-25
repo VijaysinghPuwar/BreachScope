@@ -202,7 +202,11 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// writeError never lets a failure be cached. Vercel also sends requests for
+// missing /assets files here, and its cache rule for that path is a year long:
+// a browser that kept the 404 would stay broken after the file came back.
 func writeError(w http.ResponseWriter, r *http.Request, code int, msg string) {
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, code, map[string]string{"error": msg, "request_id": middleware.GetReqID(r.Context())})
 }
 

@@ -270,13 +270,21 @@ func TestParseRadarKeepsBothCountries(t *testing.T) {
 
 func TestRadarNeedsAToken(t *testing.T) {
 	t.Setenv("CLOUDFLARE_API_TOKEN", "")
-	if _, ok := radarSource(); ok {
-		t.Fatal("radar enabled without a token")
+	listed := func() Source {
+		for _, s := range Enabled() {
+			if s.Name == "Cloudflare Radar" {
+				return s
+			}
+		}
+		t.Fatal("radar is not listed, so nobody can see that it is off")
+		return Source{}
+	}
+	if src := listed(); src.Disabled == "" || src.Header != nil {
+		t.Fatalf("radar should be off without a token: %+v", src)
 	}
 	t.Setenv("CLOUDFLARE_API_TOKEN", "test-token")
-	src, ok := radarSource()
-	if !ok || src.Header["Authorization"] != "Bearer test-token" {
-		t.Fatalf("radar source %+v", src)
+	if src := listed(); src.Disabled != "" || src.Header["Authorization"] != "Bearer test-token" {
+		t.Fatalf("radar should be on with a token: %+v", src)
 	}
 }
 

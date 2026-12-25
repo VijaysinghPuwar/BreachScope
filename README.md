@@ -155,7 +155,7 @@ cd web && npm ci && npm run dev
 
 Open http://localhost:5173.
 
-ThreatFox and URLhaus need a free `ABUSECH_AUTH_KEY` from [auth.abuse.ch](https://auth.abuse.ch) since October 2026. Without it they are shown as off. Every variable is listed in `.env.example`.
+ThreatFox and URLhaus need a free `ABUSECH_AUTH_KEY` from [auth.abuse.ch](https://auth.abuse.ch) since October 2026. Cloudflare Radar needs a `CLOUDFLARE_API_TOKEN`. Without its key, a feed is shown as off. Every variable is listed in `.env.example`.
 
 ## Tests
 

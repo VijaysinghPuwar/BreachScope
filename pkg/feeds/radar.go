@@ -38,18 +38,23 @@ var centroids = func() map[string][2]float32 {
 const radarURL = "https://api.cloudflare.com/client/v4/radar/attacks/layer7/top/attacks" +
 	"?limit=20&dateRange=1d&limitDirection=ORIGIN&limitPerLocation=3&format=JSON"
 
-// radarSource is enabled only when CLOUDFLARE_API_TOKEN is set.
-func radarSource() (Source, bool) {
-	token := strings.TrimSpace(os.Getenv("CLOUDFLARE_API_TOKEN"))
-	if token == "" {
-		return Source{}, false
-	}
-	return Source{
+const radarNeedsToken = "Cloudflare Radar needs an API token, and none is configured"
+
+// radarSource is off without CLOUDFLARE_API_TOKEN. It stays listed, so a
+// deployment that loses the token says so on the Status page.
+func radarSource() Source {
+	s := Source{
 		Name: "Cloudflare Radar", DataClass: "aggregate_telemetry", Licence: "CC BY-NC 4.0 (Cloudflare Radar)",
 		URL: "https://radar.cloudflare.com", FeedURL: radarURL,
-		Header:      map[string]string{"Authorization": "Bearer " + token},
 		MinInterval: time.Hour, Parse: parseRadar,
-	}, true
+	}
+	token := strings.TrimSpace(os.Getenv("CLOUDFLARE_API_TOKEN"))
+	if token == "" {
+		s.Disabled = radarNeedsToken
+		return s
+	}
+	s.Header = map[string]string{"Authorization": "Bearer " + token}
+	return s
 }
 
 func parseRadar(body []byte, _ *geoip.DB, now time.Time) ([]store.Event, error) {
