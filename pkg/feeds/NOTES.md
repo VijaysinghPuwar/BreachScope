@@ -1,7 +1,7 @@
 # feeds: public threat feeds without a database
 
 ## What it does
-`Hub.Snapshot` returns the latest events from five public feeds, merged and sorted newest first. `GET /api/live` serves it.
+`Hub.Snapshot` returns the latest events from the public feeds, merged and sorted newest first by the time each was observed, or else reported. `GET /api/live` serves it.
 
 ## The refresh rule
 Each `Source` has a `MinInterval`. When a request arrives, any source whose last attempt is older than its interval is fetched again; the others are served from memory. Only one refresh runs at a time: twenty visitors arriving together share one upstream request (`TestHubIsPoliteToFeeds` proves this).
@@ -12,8 +12,14 @@ The refresh runs on its own context, not the visitor's. If the visitor leaves, t
 - Minimum intervals at or above each operator's guidance (URLhaus and ThreatFox exports update every 5 minutes, so we never fetch more often).
 - A `User-Agent` with the project URL and a contact address. DShield asks for this.
 - Conditional requests (`If-None-Match`, `If-Modified-Since`). A `304` costs the operator almost nothing.
-- A `429` keeps the last good data and is shown as the source's `last_error`.
+- A failure keeps the last good data and is shown as the source's `last_error`. After a timeout or a server error the feed is asked again in 5 minutes (`retryAfter`). After a refusal such as `429` it waits its full interval.
 - The API response carries `Cache-Control: s-maxage=120, stale-while-revalidate=600`. Vercel's CDN answers repeat visitors itself, so our function, and therefore the feeds, see a small fraction of page views.
+
+## Feeds that need a key
+abuse.ch answers keyless ThreatFox and URLhaus exports with `410 Gone` since October 2026. Set `ABUSECH_AUTH_KEY` (free, from auth.abuse.ch) to turn them on. Without it the source is `Disabled`: nothing is requested, and `/api/live` says why in `disabled`, so the site shows the feed as off instead of failing. The key is part of the export URL, so `publicError` removes the URL and the key from any error before it can reach a visitor.
+
+## Partial snapshots
+On a cold start the first visitor waits for every feed, up to `liveWait`. If one is slow, the snapshot is served without it and marked `Partial`, which gives it a short cache time. The CDN then fetches the full one in the background, so nobody waits for the slow feed twice.
 
 ## Honest locations
 - `locate` asks DB-IP for the IP. A city-level answer gets coordinates (`geo_method = dbip_city_lite`). A country-only answer gets the country code and no coordinates (`dbip_country`), and the map shades the country instead of drawing a fake point at its centre.

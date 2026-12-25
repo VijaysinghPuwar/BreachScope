@@ -206,6 +206,23 @@ func writeError(w http.ResponseWriter, r *http.Request, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg, "request_id": middleware.GetReqID(r.Context())})
 }
 
+// liveWait is how long a request waits for feeds that are due. It is under the
+// browser's 20 s limit. A slower feed keeps loading in the background, and the
+// reply carries whatever has arrived.
+const liveWait = 15 * time.Second
+
+// etagMatches uses the weak comparison RFC 9110 asks for: the header can list
+// several tags, and a proxy that recompresses a response marks its tag W/.
+func etagMatches(header, etag string) bool {
+	for tag := range strings.SplitSeq(header, ",") {
+		tag = strings.TrimSpace(tag)
+		if tag == "*" || strings.TrimPrefix(tag, "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
+
 // live serves the merged public-feed snapshot. The CDN may cache it for two
 // minutes and serve a stale copy for ten more while it refreshes, so the feed
 // operators see at most one fetch per source interval, however many people
@@ -215,7 +232,7 @@ func (d Deps) live(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusServiceUnavailable, "live feeds not configured")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), liveWait)
 	defer cancel()
 	enc, err := d.Live.EncodedSnapshot(ctx)
 	if err != nil {
@@ -225,9 +242,13 @@ func (d Deps) live(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Cache-Control", "public, max-age=30, s-maxage=120, stale-while-revalidate=600")
+	if enc.Partial {
+		// Refreshed soon, but in the background: nobody waits for the slow feed twice.
+		h.Set("Cache-Control", "public, max-age=5, s-maxage=5, stale-while-revalidate=600")
+	}
 	h.Set("ETag", enc.ETag)
 	h.Set("Vary", "Accept-Encoding")
-	if r.Header.Get("If-None-Match") == enc.ETag {
+	if etagMatches(r.Header.Get("If-None-Match"), enc.ETag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

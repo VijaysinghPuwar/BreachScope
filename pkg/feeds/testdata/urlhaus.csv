@@ -1,0 +1,8 @@
+################################################################
+# abuse.ch URLhaus Database Dump (CSV - recent URLs only)      #
+################################################################
+#
+# id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter
+"3950205","2026-10-14 18:47:06","http://8.8.4.4:36762/i","online","2026-10-14 19:00:00","malware_download","32-bit,elf,mips","https://urlhaus.abuse.ch/url/3950205/","tester"
+"3950206","2026-10-14 18:40:00","https://files.example.net/x.exe","offline","","malware_download","None","https://urlhaus.abuse.ch/url/3950206/","tester"
+"3900000","2026-09-01 00:00:00","http://8.8.8.8/old","online","","malware_download","None","https://urlhaus.abuse.ch/url/3900000/","tester"

@@ -192,3 +192,15 @@ func TestLiveServesCachedGzipWithETag(t *testing.T) {
 		t.Fatalf("%d upstream fetches for 3 requests, want 1", upstream)
 	}
 }
+
+func TestETagMatches(t *testing.T) {
+	const tag = `"abc"`
+	for header, want := range map[string]bool{
+		`"abc"`: true, `W/"abc"`: true, `"x", W/"abc"`: true, `*`: true,
+		``: false, `"abcd"`: false, `abc`: false, `"x", "y"`: false,
+	} {
+		if got := etagMatches(header, tag); got != want {
+			t.Errorf("etagMatches(%q) = %v, want %v", header, got, want)
+		}
+	}
+}

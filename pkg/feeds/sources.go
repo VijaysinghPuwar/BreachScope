@@ -1,11 +1,17 @@
 package feeds
 
 import (
+	"bytes"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,20 +28,36 @@ const recentWindow = 48 * time.Hour
 // perSourceCap keeps one busy feed from crowding out the others.
 const perSourceCap = 1200
 
+// abusechNeedsKey is shown on the Status page. abuse.ch closed its keyless file
+// exports on 21 October 2026. Without a key both answer 410 Gone, so they are
+// listed as off instead of being asked again every five minutes.
+const abusechNeedsKey = "abuse.ch now requires an Auth-Key for this export, and none is configured"
+
+// withAbusechKey points an abuse.ch source at its keyed export, or switches it
+// off. abuse.ch takes the key as part of the path, so it is also the Secret.
+func withAbusechKey(s Source, key, prefix, file string) Source {
+	if key == "" {
+		s.Disabled = abusechNeedsKey
+		return s
+	}
+	s.Secret = url.PathEscape(key)
+	s.FeedURL = prefix + s.Secret + "/" + file
+	return s
+}
+
 // Default returns the sources used in production. Intervals follow each
 // operator's guidance or are slower than it.
 func Default() []Source {
+	key := strings.TrimSpace(os.Getenv("ABUSECH_AUTH_KEY"))
 	return []Source{
-		{
+		withAbusechKey(Source{
 			Name: "ThreatFox", DataClass: "indicator", Licence: "CC0 (abuse.ch)",
-			URL: "https://threatfox.abuse.ch", FeedURL: "https://threatfox.abuse.ch/export/json/recent/",
-			MinInterval: 5 * time.Minute, Parse: parseThreatFox,
-		},
-		{
+			URL: "https://threatfox.abuse.ch", MinInterval: 5 * time.Minute, Parse: parseThreatFox,
+		}, key, "https://threatfox-api.abuse.ch/v2/files/exports/", "recent.json"),
+		withAbusechKey(Source{
 			Name: "URLhaus", DataClass: "indicator", Licence: "CC0 (abuse.ch)",
-			URL: "https://urlhaus.abuse.ch", FeedURL: "https://urlhaus.abuse.ch/downloads/json_recent/",
-			MinInterval: 5 * time.Minute, Parse: parseURLhaus,
-		},
+			URL: "https://urlhaus.abuse.ch", MinInterval: 5 * time.Minute, Parse: parseURLhaus,
+		}, key, "https://urlhaus-api.abuse.ch/v2/files/exports/", "recent.csv"),
 		{
 			Name: "Feodo Tracker", DataClass: "indicator", Licence: "CC0 (abuse.ch)",
 			URL: "https://feodotracker.abuse.ch", FeedURL: "https://feodotracker.abuse.ch/downloads/ipblocklist.json",
@@ -125,17 +147,23 @@ func parseTime(layout, v string) *time.Time {
 
 func ptr[T any](v T) *T { return &v }
 
+var webScheme = regexp.MustCompile(`(?i)http(s?)://`)
+
 // defang makes a malicious URL safe to display and impossible to click by
-// accident: http becomes hxxp and the dots in the host become [.].
+// accident: http becomes hxxp and the dots before the path become [.]. It works
+// on the text, because the URLs worth hiding are often not valid ones.
 func defang(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return strings.ReplaceAll(raw, "http", "hxxp")
+	raw = webScheme.ReplaceAllString(raw, "hxxp$1://") // also one inside a query
+	start := 0
+	if i := strings.Index(raw, "://"); i >= 0 {
+		start = i + len("://")
 	}
-	host := strings.ReplaceAll(u.Host, ".", "[.]")
-	scheme := strings.Replace(u.Scheme, "http", "hxxp", 1)
-	rest := strings.TrimPrefix(raw, u.Scheme+"://"+u.Host)
-	return scheme + "://" + host + rest
+	end := len(raw)
+	if i := strings.IndexAny(raw[start:], "/?#"); i >= 0 {
+		end = start + i
+	}
+	host := strings.ReplaceAll(raw[start:end], "[.]", ".")
+	return raw[:start] + strings.ReplaceAll(host, ".", "[.]") + raw[end:]
 }
 
 func keepRecent(evs []store.Event, now time.Time) []store.Event {
@@ -145,7 +173,15 @@ func keepRecent(evs []store.Event, now time.Time) []store.Event {
 			out = append(out, e)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ReportedAt.After(*out[j].ReportedAt) })
+	// Records come out of a map and many share a second, so ties break on the id.
+	// Otherwise the same data would reorder itself on every fetch.
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if !a.ReportedAt.Equal(*b.ReportedAt) {
+			return a.ReportedAt.After(*b.ReportedAt)
+		}
+		return a.UID < b.UID
+	})
 	if len(out) > perSourceCap {
 		out = out[:perSourceCap]
 	}
@@ -168,8 +204,11 @@ func parseThreatFox(body []byte, geo *geoip.DB, now time.Time) ([]store.Event, e
 	}
 	var evs []store.Event
 	for id, recs := range raw {
-		for _, r := range recs {
+		for i, r := range recs {
 			e := base(src, id, now)
+			if i > 0 { // one id can list several indicators
+				e.UID = uid(src.Name, id+"|"+r.IOCValue)
+			}
 			e.ReportedAt = parseTime(time.DateTime, r.FirstSeen)
 			e.Confidence = ptr(r.Confidence)
 			e.ConfidenceBasis = fmt.Sprintf("ThreatFox confidence level %d", r.Confidence)
@@ -206,39 +245,73 @@ func parseThreatFox(body []byte, geo *geoip.DB, now time.Time) ([]store.Event, e
 	return keepRecent(evs, now), nil
 }
 
+// urlhausColumns is the documented order of the CSV export. The file repeats it
+// in its last comment line, which wins if abuse.ch ever changes the order.
+const urlhausColumns = "id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter"
+
 func parseURLhaus(body []byte, geo *geoip.DB, now time.Time) ([]store.Event, error) {
 	src := Default()[1]
-	var raw map[string][]struct {
-		DateAdded string `json:"dateadded"`
-		URL       string `json:"url"`
-		Status    string `json:"url_status"`
-		Threat    string `json:"threat"`
-		Reporter  string `json:"reporter"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, err
-	}
-	var evs []store.Event
-	for id, recs := range raw {
-		for _, r := range recs {
-			e := base(src, id, now)
-			e.ReportedAt = parseTime("2006-01-02 15:04:05 MST", r.DateAdded)
-			e.Category, e.CategoryLabel = "malware_url", "Malware URL"
-			e.Severity = 1
-			if r.Status == "online" {
-				e.Severity = 2
-			}
-			e.ConfidenceBasis = "Reported to URLhaus by " + r.Reporter
-			e.Attrs["url"] = defang(r.URL)
-			e.Attrs["status"] = r.Status
-			e.Attrs["threat"] = r.Threat
-			if u, err := url.Parse(r.URL); err == nil {
-				if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
-					locate(&e, geo, ip)
-				}
-			}
-			evs = append(evs, e)
+	header := urlhausColumns
+	for rest := body; bytes.HasPrefix(rest, []byte("#")); {
+		line, after, _ := bytes.Cut(rest, []byte("\n"))
+		if text := strings.TrimSpace(strings.TrimLeft(string(line), "# ")); strings.HasPrefix(text, "id,") {
+			header = text
 		}
+		rest = after
+	}
+	at := map[string]int{}
+	columns := strings.Split(header, ",")
+	for i, name := range columns {
+		at[strings.TrimSpace(name)] = i
+	}
+	for _, need := range []string{"id", "dateadded", "url", "url_status", "threat", "reporter"} {
+		if _, ok := at[need]; !ok {
+			return nil, fmt.Errorf("column %q is missing", need)
+		}
+	}
+
+	r := csv.NewReader(bytes.NewReader(body))
+	r.Comment = '#'
+	r.LazyQuotes = true
+	r.FieldsPerRecord = len(columns)
+	var evs []store.Event
+	rows, skipped := 0, 0
+	for {
+		row, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		// The URLs are hostile input. One that breaks its own row must not
+		// take the rest of the feed with it.
+		if errors.Is(err, csv.ErrFieldCount) {
+			skipped++
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		rows++
+		get := func(name string) string { return strings.TrimSpace(row[at[name]]) }
+		e := base(src, get("id"), now)
+		e.ReportedAt = parseTime(time.DateTime, get("dateadded"))
+		e.Category, e.CategoryLabel = "malware_url", "Malware URL"
+		e.Severity = 1
+		if get("url_status") == "online" {
+			e.Severity = 2
+		}
+		e.ConfidenceBasis = "Reported to URLhaus by " + get("reporter")
+		e.Attrs["url"] = defang(get("url"))
+		e.Attrs["status"] = get("url_status")
+		e.Attrs["threat"] = get("threat")
+		if u, err := url.Parse(get("url")); err == nil {
+			if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
+				locate(&e, geo, ip)
+			}
+		}
+		evs = append(evs, e)
+	}
+	if rows == 0 && skipped > 0 {
+		return nil, fmt.Errorf("no row has the expected %d columns", len(columns))
 	}
 	return keepRecent(evs, now), nil
 }

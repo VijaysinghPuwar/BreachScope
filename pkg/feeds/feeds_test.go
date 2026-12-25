@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/VijaysinghPuwar/BreachScope/pkg/geoip"
+	"github.com/VijaysinghPuwar/BreachScope/pkg/geoip/geoiptest"
 	"github.com/VijaysinghPuwar/BreachScope/pkg/store"
 )
 
@@ -25,12 +26,7 @@ var testNow = time.Date(2026, 10, 14, 19, 30, 0, 0, time.UTC)
 
 func testGeo(t *testing.T) *geoip.DB {
 	t.Helper()
-	db, err := geoip.Open("../../geo")
-	if err != nil {
-		t.Skipf("DB-IP databases not present: %v", err)
-	}
-	t.Cleanup(db.Close)
-	return db
+	return geoiptest.Open(t)
 }
 
 func fixture(t *testing.T, name string) []byte {
@@ -82,13 +78,22 @@ func TestParseThreatFox(t *testing.T) {
 }
 
 func TestParseURLhaus(t *testing.T) {
-	m := byID(must(parseURLhaus(fixture(t, "urlhaus.json"), testGeo(t), testNow)))
+	m := byID(must(parseURLhaus(fixture(t, "urlhaus.csv"), testGeo(t), testNow)))
 	online := m["3950205"]
 	if online.Severity != 2 || online.SrcIP == nil || *online.SrcIP != "8.8.4.4" {
 		t.Errorf("online IP url: %+v", online)
 	}
 	if want := time.Date(2026, 10, 14, 18, 47, 6, 0, time.UTC); !online.ReportedAt.Equal(want) {
 		t.Errorf("reported_at %v want %v", online.ReportedAt, want)
+	}
+	if online.Attrs["url"] != "hxxp://8[.]8[.]4[.]4:36762/i" {
+		t.Errorf("url not defanged: %v", online.Attrs["url"])
+	}
+	if online.GeoMethod != geoip.MethodCountry || online.SrcLat != nil {
+		t.Errorf("country-only address must have no point: %s %v", online.GeoMethod, online.SrcLat)
+	}
+	if _, ok := m["3900000"]; ok {
+		t.Error("record older than 48 h was kept")
 	}
 	if off := m["3950206"]; off.Severity != 1 || off.SrcIP != nil {
 		t.Errorf("offline hostname url: %+v", off)
@@ -140,6 +145,12 @@ func TestDefang(t *testing.T) {
 		"http://1.2.3.4:80/i":       "hxxp://1[.]2[.]3[.]4:80/i",
 		"https://a.example/b?c=d.e": "hxxps://a[.]example/b?c=d.e",
 		"not a url http://x":        "not a url hxxp://x",
+		// Shapes that hide the real host, or that a strict parser rejects.
+		"HTTP://Evil.example/x":            "hxxp://Evil[.]example/x",
+		"http://google.com@evil.example/x": "hxxp://google[.]com@evil[.]example/x",
+		"http://evil.example/%zz":          "hxxp://evil[.]example/%zz",
+		"http://a.example?u=http://b.c/":   "hxxp://a[.]example?u=hxxp://b.c/",
+		"hxxp://a[.]example/":              "hxxp://a[.]example/",
 	}
 	for in, want := range cases {
 		if got := defang(in); got != want {
@@ -240,7 +251,7 @@ func TestParseHIBP(t *testing.T) {
 	}
 }
 
-func TestParseRadarDrawsCountryPairs(t *testing.T) {
+func TestParseRadarKeepsBothCountries(t *testing.T) {
 	evs := must(parseRadar(fixture(t, "radar.json"), nil, testNow))
 	if len(evs) != 2 {
 		t.Fatalf("kept %d pairs, want 2 (unknown country and same-country pair dropped)", len(evs))

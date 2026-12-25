@@ -14,10 +14,10 @@ import (
 )
 
 // Cloudflare Radar publishes which countries layer 7 attacks come from and
-// which they target, as shares of the traffic Cloudflare mitigated. It is the
-// one public source that names both ends, so these are the only arcs drawn
-// for third-party data. Both ends are countries, so each end sits at the
-// country's centroid and the event says so (geo_method country_centroid).
+// which they target, as shares of the traffic Cloudflare mitigated. Both ends
+// are whole countries, so the console lists each pair in the feed and never
+// draws it as an arc or a point. The record still carries both centroids and
+// says that is what they are (geo_method country_centroid).
 
 // MethodCountryCentroid marks an end placed at the centre of its country.
 const MethodCountryCentroid = "country_centroid"
