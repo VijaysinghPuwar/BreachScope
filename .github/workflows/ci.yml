@@ -27,7 +27,28 @@ jobs:
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: test (race, Testcontainers Postgres)
-        run: go test -race -count=1 ./...
+        # A skipped test proves nothing, so it fails the job.
+        run: |
+          set -o pipefail
+          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log"
+          if grep -e '--- SKIP' "$RUNNER_TEMP/test.log"; then exit 1; fi
+      # Vercel compiles the DB-IP databases into the function. Build and test it
+      # the same way, so a broken database or build tag fails here first.
+      - name: month
+        id: month
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: geo
+        with:
+          path: pkg/geoip/embedded
+          key: dbip-lite-${{ steps.month.outputs.month }}
+      - name: fetch DB-IP databases
+        if: steps.geo.outputs.cache-hit != 'true'
+        run: sh scripts/fetch-geo.sh pkg/geoip/embedded
+      - name: build and test as on Vercel
+        run: |
+          go build -tags geoembed ./api ./cmd/...
+          go test -tags geoembed -count=1 -v ./pkg/geoip
       - name: docker build
         run: docker build -t breachscope-api .
 
@@ -46,9 +67,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - run: npm run format:check
       - run: npm test
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run test:e2e
       - if: failure()
         uses: actions/upload-artifact@v4
