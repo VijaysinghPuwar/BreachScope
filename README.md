@@ -23,7 +23,7 @@
 4. **Search** for an IP, ASN, CVE, country or malware family with `Cmd K`.
 5. **Replay** the last 24 hours, or open the timeline and select a bar.
 6. **Open Reports** for exploited vulnerabilities and breaches, and **Status** for the health of each feed. **Guide** gives a short tour of the controls.
-7. **Keep zooming out** past the globe to leave Earth for a 3D Solar System with real planet positions.
+7. **Keep zooming out** past the globe. Without a cut you leave Earth for the Solar System with real planet positions, then the Milky Way, then 27,000 surveyed galaxies.
 
 ## How it works
 
@@ -106,7 +106,8 @@ flowchart TD
 - **Accurate placement.** Every IP is placed at its city with DB-IP. If only the country is known, the country is shaded instead of a fake dot being drawn at its centre.
 - **Provenance on every record.** Source, licence, timestamps, confidence and how precise the location is.
 - **Clear about its own state.** Last contact with the server, the last update from a feed and failing feeds are shown separately. During an outage the last records stay on screen with their time, and nothing is invented.
-- **Flat or globe, street-level detail.** Zoom from the whole planet down to street names. Keep zooming out and you leave Earth for the Solar System and beyond.
+- **The real Earth.** NASA's pictures by day and by night, lit by where the Sun is right now, with real stars behind it. Glows and beams show where records pile up.
+- **Flat or globe, street-level detail.** Zoom from the whole planet down to street names, or out to the edge of the observable universe, in one movement.
 - **Desktop, tablet and phone.** Keyboard navigation and reduced motion are supported. The full test suite runs in Chromium with automated accessibility checks, and the core journeys also run in Firefox and WebKit.
 
 ## Tech
@@ -130,7 +131,7 @@ flowchart TD
 | `pkg/httpapi` | Routes: `/api/live`, `/api/healthz`, and the database-backed `/api/events` and `/api/stream` |
 | `pkg/store`, `pkg/stream`, `pkg/db` | Postgres schema, cursor paging and the resumable SSE stream |
 | `cmd/` | Local API server, migration tool and an SSE soak checker |
-| `web/src` | React app: `components/` UI, `map/` MapLibre layers, `space/` three.js view, `lib/` data hooks |
+| `web/src` | React app: `components/` UI, `map/` MapLibre layers, `earth/` the Earth and sky both views share, `space/` three.js view, `lib/` data hooks |
 | `web/e2e` | Playwright suites: core journeys in three engines, layouts, accessibility, first visit, outages, space view, 30-poll soak |
 | `infra/azure` | Terraform and a one-command Cloud Shell script for the optional honeypot |
 
@@ -167,6 +168,6 @@ npx playwright install chromium firefox webkit && npm run test:e2e
 
 ## Data and licences
 
-ThreatFox, URLhaus and Feodo Tracker (abuse.ch, CC0) · SANS ISC DShield (CC BY-NC-SA 4.0) · Cloudflare Radar (CC BY-NC 4.0) · CISA KEV (CC0) · Have I Been Pwned (CC BY 4.0) · DB-IP Lite (CC BY 4.0) · Natural Earth (public domain) · OpenFreeMap and © OpenStreetMap contributors.
+ThreatFox, URLhaus and Feodo Tracker (abuse.ch, CC0) · SANS ISC DShield (CC BY-NC-SA 4.0) · Cloudflare Radar (CC BY-NC 4.0) · CISA KEV (CC0) · Have I Been Pwned (CC BY 4.0) · DB-IP Lite (CC BY 4.0) · Natural Earth (public domain) · OpenFreeMap and © OpenStreetMap contributors · Earth and sky pictures from NASA, ESA/Hubble, ESO, Solar System Scope, the Sloan survey, the HYG catalogue and others, each named with its licence on the [About page](https://breachscope-live.vercel.app/about#sources).
 
 Non-commercial project. IP location identifies a network, not a person. Arcs between places are only drawn when a source names both ends.
