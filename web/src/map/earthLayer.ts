@@ -2,7 +2,7 @@
 // around the globe and the stars behind it. MapLibre calls these layers in the
 // middle of its own frame; what is drawn is in src/earth.
 
-import type { CustomLayerInterface, Map } from 'maplibre-gl';
+import type { CustomLayerInterface, ExpressionSpecification, Map } from 'maplibre-gl';
 import { detailFor, finest, loadImagery, loadSky, type Detail } from '../earth/imagery';
 import { EarthRenderer, type Place } from '../earth/renderer';
 import { loadStars } from '../earth/stars';
@@ -79,6 +79,9 @@ export class EarthLayer {
     renderer.setPlaces(this.places);
     this.since = this.wanted = 0;
     this.limit = finest(gl);
+    // A restored style may still leave out the land, with no pictures yet.
+    this.covered = true;
+    this.cover(false);
     if (this.begun) this.load();
   }
   private limit: Detail = 2048;
@@ -149,9 +152,30 @@ export class EarthLayer {
       const near = clamp01((PICTURES_END[1] - zoom) / (PICTURES_END[1] - PICTURES_END[0]));
       renderer.drawEarth(view, { time, ratio: this.ratio, opacity: shown * near });
       if (shown < 1) map.triggerRepaint();
+      else this.cover(true);
     }
     if (more) map.triggerRepaint();
   }
+
+  /**
+   * Leaves out the drawn sea and land while the pictures hide them anyway. They
+   * are the most work of anything on the map.
+   */
+  private cover(on: boolean) {
+    if (this.covered === on) return;
+    this.covered = on;
+    const opacity: ExpressionSpecification | number = on
+      ? ['step', ['zoom'], 0, PICTURES_END[0], 1]
+      : 1;
+    // Not in the middle of the map's own frame.
+    queueMicrotask(() => {
+      if (this.removed || this.covered !== on || !this.map.style) return;
+      if (this.map.getLayer('ocean'))
+        this.map.setPaintProperty('ocean', 'background-opacity', opacity);
+      if (this.map.getLayer('land')) this.map.setPaintProperty('land', 'fill-opacity', opacity);
+    });
+  }
+  private covered = false;
 
   private drawBeams() {
     if (!this.renderer || this.options.flat() || !this.options.beams()) return;
@@ -164,6 +188,7 @@ export class EarthLayer {
     this.map.off('idle', this.sharpen);
     this.renderer?.dispose();
     this.renderer = null;
+    this.cover(false);
   }
 
   destroy() {

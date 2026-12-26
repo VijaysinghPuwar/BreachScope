@@ -2,6 +2,7 @@
 // MapLibre's graphics context and inside three.js's; whoever calls it owns the
 // context and restores its own state afterwards.
 
+import { softwareGraphics } from '../lib/device';
 import type { Picture } from './decode';
 import type { Imagery } from './imagery';
 import { siderealDeg, sunPoint, toUnit, type Vec3 } from './sun';
@@ -110,7 +111,9 @@ export class EarthRenderer {
     this.beam = new Program(gl, BEAM, BEAM_LIGHT);
     this.dot = new Program(gl, DOT, DOT_FILL);
     this.blank = gl.createVertexArray();
-    const extension = gl.getExtension('EXT_texture_filter_anisotropic');
+    // Sharper towards the edge of the globe, for eight times the reading. A
+    // graphics card does that for nothing, a processor does not.
+    const extension = softwareGraphics() ? null : gl.getExtension('EXT_texture_filter_anisotropic');
     this.anisotropy = extension && {
       name: extension.TEXTURE_MAX_ANISOTROPY_EXT,
       most: Math.min(8, gl.getParameter(extension.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number),
@@ -149,7 +152,11 @@ export class EarthRenderer {
     return this.ground !== null;
   }
 
-  /** Sends one piece of waiting data. True while there is more to send. */
+  /**
+   * Sends one piece of waiting data. True while there is more to send. Without a
+   * graphics card everything goes at once: drawing one more frame takes longer
+   * than sending all of it.
+   */
   feed(): boolean {
     const { gl } = this;
     gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
@@ -164,12 +171,21 @@ export class EarthRenderer {
       this.sendPlaces(this.pendingPlaces);
       this.pendingPlaces = null;
     }
+    do this.sendNext();
+    while (this.waiting && softwareGraphics());
+    return this.waiting;
+  }
+
+  private get waiting() {
+    return !!(this.upload || this.pendingStars || this.pendingSky);
+  }
+
+  private sendNext() {
     if (this.upload) this.sendStrip(this.upload);
     else if (this.pendingStars) {
       this.sendStars(this.pendingStars);
       this.pendingStars = null;
     } else if (this.pendingSky) this.sendSky(this.pendingSky);
-    return !!(this.upload || this.pendingStars || this.pendingSky);
   }
 
   private texture(minify: number) {

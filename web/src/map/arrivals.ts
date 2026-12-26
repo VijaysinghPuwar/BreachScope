@@ -1,7 +1,7 @@
-import type { GeoJSONSource, Map } from 'maplibre-gl';
 import type { Feature } from 'geojson';
 import { eventMs, type Observation } from '../data/events';
 import { circlePolygon, splitAntimeridian } from '../lib/geometry';
+import type { Drawing } from './drawing';
 
 /** How long one ripple takes to spread and fade. */
 const RIPPLE_MS = 2200;
@@ -27,7 +27,7 @@ export class Arrivals {
   private frame = 0;
 
   constructor(
-    private map: Map,
+    private drawing: Pick<Drawing, 'setData'>,
     private quiet: () => boolean,
     /** Arrivals already shown before this map existed. */
     private seen: ReadonlySet<string>,
@@ -74,10 +74,7 @@ export class Arrivals {
         geometry: splitAntimeridian(ring.coordinates[0] as [number, number][]),
       });
     }
-    (this.map.getSource('arrivals') as GeoJSONSource | undefined)?.setData({
-      type: 'FeatureCollection',
-      features,
-    });
+    this.drawing.setData('arrivals', { type: 'FeatureCollection', features });
     if (this.ripples.length) this.frame = requestAnimationFrame(this.tick);
   };
 

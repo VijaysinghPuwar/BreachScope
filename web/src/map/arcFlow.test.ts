@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FeatureCollection } from 'geojson';
-import type { Map } from 'maplibre-gl';
 import { ArcFlow, splitAtAntimeridian } from './arcFlow';
 import { greatCircle } from '../lib/geometry';
 
-function fakeMap() {
+function fakeDrawing() {
   const setData = vi.fn();
-  const map = { getSource: () => ({ setData }) } as unknown as Map;
-  return { map, setData };
+  const drawing = { setData: (_source: string, data: FeatureCollection) => setData(data) };
+  return { drawing, setData };
 }
 
 const arcs: FeatureCollection = {
@@ -28,8 +27,8 @@ describe('ArcFlow', () => {
     let frame: FrameRequestCallback | undefined;
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => ((frame = cb), 1));
     vi.stubGlobal('cancelAnimationFrame', () => {});
-    const { map, setData } = fakeMap();
-    new ArcFlow(map, () => false).update(arcs);
+    const { drawing, setData } = fakeDrawing();
+    new ArcFlow(drawing, () => false).update(arcs);
     frame?.(1000);
     const data = setData.mock.calls.at(-1)?.[0] as FeatureCollection;
     const lines = data.features.filter((f) => f.geometry.type === 'LineString');
@@ -45,9 +44,9 @@ describe('ArcFlow', () => {
     const raf = vi.fn((cb: FrameRequestCallback) => ((frame = cb), 1));
     vi.stubGlobal('requestAnimationFrame', raf);
     vi.stubGlobal('cancelAnimationFrame', () => {});
-    const { map, setData } = fakeMap();
+    const { drawing, setData } = fakeDrawing();
     let quiet = true;
-    const flow = new ArcFlow(map, () => quiet);
+    const flow = new ArcFlow(drawing, () => quiet);
     flow.update(arcs);
     expect(raf).not.toHaveBeenCalled();
     expect(setData).not.toHaveBeenCalled();

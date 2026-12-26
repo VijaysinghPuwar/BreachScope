@@ -1,5 +1,5 @@
-import type { GeoJSONSource, Map } from 'maplibre-gl';
 import type { Feature, FeatureCollection, Position } from 'geojson';
+import type { Drawing } from './drawing';
 
 /** One trip from source to target. Slow on purpose: this is an instrument. */
 const TRIP_MS = 4200;
@@ -19,7 +19,7 @@ export class ArcFlow {
   private drawn = false;
 
   constructor(
-    private map: Map,
+    private drawing: Pick<Drawing, 'setData'>,
     /** True while nothing should move: reduced motion, or the map is covered. */
     private quiet: () => boolean,
   ) {}
@@ -82,10 +82,7 @@ export class ArcFlow {
 
   private draw(features: Feature[]) {
     this.drawn = features.length > 0;
-    (this.map.getSource('arc-heads') as GeoJSONSource | undefined)?.setData({
-      type: 'FeatureCollection',
-      features,
-    });
+    this.drawing.setData('arc-heads', { type: 'FeatureCollection', features });
   }
 }
 

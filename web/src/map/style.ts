@@ -87,6 +87,8 @@ export function mapStyle(projection: Projection): StyleSpecification {
         id: 'ocean',
         type: 'background',
         paint: {
+          // See cover() in earthLayer.ts: nobody can see this change, so it never fades.
+          'background-opacity-transition': { duration: 0 },
           'background-color': [
             'interpolate',
             ['linear'],
@@ -109,7 +111,7 @@ export function mapStyle(projection: Projection): StyleSpecification {
         type: 'fill',
         source: 'countries',
         maxzoom: DETAIL_FROM + 1,
-        paint: { 'fill-color': token('--map-land') },
+        paint: { 'fill-color': token('--map-land'), 'fill-opacity-transition': { duration: 0 } },
       },
       ...detailBase(token),
       {

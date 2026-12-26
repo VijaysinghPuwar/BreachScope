@@ -19,7 +19,7 @@ One WebGL2 renderer draws the Earth, its air, the stars and the Milky Way. The m
 - **Day and night are real.** The Sun's place comes from the Astronomical Almanac formula for the shown moment. A test checks it against the space view's own planet positions.
 - **Pictures arrive in steps.** First 2048 pixels round the Earth (160 kB), then 4096, and 8192 only where the screen can show it. Phones stop at 4096. Slow or metered connections, and devices that draw without a graphics card, stop at 2048.
 - **A third of the memory.** Eyes see detail in brightness, not in colour, so colour is kept at a quarter of the size.
-- **No stalls.** Pictures are decoded in a worker and go to the graphics card a strip at a time (`feed`).
+- **No stalls.** Pictures are decoded in a worker and go to the graphics card a strip at a time (`feed`). Without a graphics card they go in one piece, because there one more frame costs more than all the strips. Browsers do not always admit to having no graphics card, so `lib/device.ts` also reads the renderer's name.
 - **The drawn map comes first.** Pictures are asked for once it is up, so on a slow line they never hold it back.
 - **A sky that holds up.** The Milky Way is toned before it is compressed, not in the shader, and sampled smoothly, because it is stretched several times over.
 - **No picture, no problem.** If a download fails, or a graphics driver refuses a shader, the drawn map is still there.

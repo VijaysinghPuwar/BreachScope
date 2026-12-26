@@ -24,6 +24,7 @@ import { useSample } from '../lib/api';
 import { countryCodes, countryOnly, locationLabel } from '../lib/location';
 import type { Place } from '../earth/renderer';
 import { ArcFlow } from './arcFlow';
+import { Drawing } from './drawing';
 import { Arrivals } from './arrivals';
 import { homeView, type View } from './camera';
 import { EarthLayer } from './earthLayer';
@@ -95,6 +96,7 @@ export default function MapCanvas(props: Props) {
     lookup.current = byId;
   });
   const arcs = useRef<FeatureCollection>(empty);
+  const drawing = useRef<Drawing | null>(null);
   const flow = useRef<ArcFlow | null>(null);
   const earth = useRef<EarthLayer | null>(null);
   const places = useRef<Place[]>([]);
@@ -110,7 +112,7 @@ export default function MapCanvas(props: Props) {
       current.current.projection === 'Globe'
         ? clipToHemisphere(arcs.current, [center.lng, center.lat])
         : arcs.current;
-    (instance.getSource('arc-lines') as GeoJSONSource | undefined)?.setData(visible);
+    drawing.current?.setData('arc-lines', visible);
     flow.current?.update(visible);
   };
 
@@ -147,8 +149,9 @@ export default function MapCanvas(props: Props) {
     map.current = instance;
     instance.setPadding(above(current.current.restingSheet));
     instance.touchZoomRotate.disableRotation();
-    flow.current = new ArcFlow(instance, quiet);
-    arrivals.current = new Arrivals(instance, quiet, current.current.newIds);
+    const drawn = (drawing.current = new Drawing(instance));
+    flow.current = new ArcFlow(drawn, quiet);
+    arrivals.current = new Arrivals(drawn, quiet, current.current.newIds);
     // About what the space view does with one notch, so the wheel keeps its pace.
     instance.scrollZoom.setWheelZoomRate(1 / 200);
     const leaving = (exit.current = new Exit(instance, {
@@ -325,6 +328,7 @@ export default function MapCanvas(props: Props) {
       flow.current?.stop();
       arrivals.current = null;
       flow.current = null;
+      drawing.current = null;
       map.current = null;
       instance.remove();
       current.current.onReady(null);
@@ -378,11 +382,9 @@ export default function MapCanvas(props: Props) {
     if (!style || !instance) return;
     whenStyled(() => {
       arcs.current = arcFeatures(props.events);
-      (instance.getSource('observations') as GeoJSONSource | undefined)?.setData(
-        pointFeatures(props.events),
-      );
+      drawing.current?.setData('observations', pointFeatures(props.events));
       const grouped = placeFeatures(props.events);
-      (instance.getSource('places') as GeoJSONSource | undefined)?.setData(grouped);
+      drawing.current?.setData('places', grouped);
       places.current = placesOf(grouped);
       earth.current?.setPlaces(places.current);
       drawArcs(instance);
@@ -442,8 +444,7 @@ export default function MapCanvas(props: Props) {
       graticule,
     };
     whenStyled(() => {
-      for (const [id, visible] of Object.entries(visibility))
-        instance.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+      drawing.current?.show(visibility);
     });
   }, [props.layers, graticule, style]);
 
@@ -452,9 +453,7 @@ export default function MapCanvas(props: Props) {
     if (!style || !instance) return;
     whenStyled(() => {
       const { selection } = props;
-      (instance.getSource('focus') as GeoJSONSource | undefined)?.setData(
-        focusFeatures(selection, hover[0] ?? null),
-      );
+      drawing.current?.setData('focus', focusFeatures(selection, hover[0] ?? null));
       const country = selection && countryOnly(selection) ? selection.country_code : null;
       instance.setFilter('country-selected', [
         '==',

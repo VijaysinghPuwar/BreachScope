@@ -137,12 +137,11 @@ vec3 dayColour(vec2 at, vec2 dx, vec2 dy) {
   return clamp(vec3(r, (y - 0.299 * r - 0.114 * b) / 0.587, b), 0.0, 1.0);
 }
 
-/** The ground at n, lit by the Sun, seen from the direction of "eye". */
-vec3 ground(vec3 n, vec3 eye) {
+/** The ground at n, lit by the Sun, seen from "eye". nx and ny: how n changes by pixel. */
+vec3 ground(vec3 n, vec3 nx, vec3 ny, vec3 eye) {
   vec2 at = vec2(atan(n.x, n.z) / (2.0 * PI) + 0.5, 0.5 - asin(clamp(n.y, -1.0, 1.0)) / PI);
   // Worked out from n, because "at" jumps at 180 degrees and at the poles.
   float ring = max(1e-5, n.x * n.x + n.z * n.z);
-  vec3 nx = dFdx(n), ny = dFdy(n);
   vec2 dx = vec2((nx.x * n.z - n.x * nx.z) / ring / (2.0 * PI), -nx.y / sqrt(ring) / PI);
   vec2 dy = vec2((ny.x * n.z - n.x * ny.z) / ring / (2.0 * PI), -ny.y / sqrt(ring) / PI);
 
@@ -181,7 +180,7 @@ void main() {
   float ring = 1.0 / cosh(clamp(s, -20.0, 20.0));
   vec3 n = vec3(sin(along) * ring, tanh(clamp(s, -20.0, 20.0)), cos(along) * ring);
   float inside = step(0.0, m.y) * step(m.y, 1.0);
-  colour = vec4(ground(n, n), 1.0) * uOpacity * inside;
+  colour = vec4(ground(n, dFdx(n), dFdy(n), n), 1.0) * uOpacity * inside;
 #else
   vec3 ray = rayAt(vClip);
   // How close the ray passes to the Earth's centre. The cross product stays
@@ -193,7 +192,9 @@ void main() {
   float t = along - sqrt(max(0.0, 1.0 - near * near));
   vec3 n = normalize(uEye + ray * t);
 
-  vec3 surface = ground(n, -ray);
+  // Neighbouring pixels are compared before any is left out.
+  vec3 nx = dFdx(n), ny = dFdy(n);
+  vec3 surface = cover > 0.0 ? ground(n, nx, ny, -ray) : vec3(0.0);
   float height = dot(n, uSun);
   float sunlit = smoothstep(-0.22, 0.42, height);
   float facing = max(0.0, dot(n, -ray));
@@ -253,7 +254,8 @@ void main() {
   vPoint = aPlace * (1.0 + aLook.a * uTall * up);
   // A beam whose place has gone behind the edge would be a spike from nowhere.
   vNear = smoothstep(1.0, 1.0 + 0.09 * (length(uEye) - 1.0), dot(aPlace, uEye));
-  gl_Position = foot.w > 0.0 && tip.w > 0.0 ? vec4(at.xy, 0.0, at.w) : vec4(2.0, 2.0, 0.0, 1.0);
+  bool drawn = foot.w > 0.0 && tip.w > 0.0 && vNear > 0.0;
+  gl_Position = drawn ? vec4(at.xy, 0.0, at.w) : vec4(2.0, 2.0, 0.0, 1.0);
 }`;
 
 export const BEAM_LIGHT = /* glsl */ `#version 300 es

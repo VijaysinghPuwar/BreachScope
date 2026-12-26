@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FeatureCollection } from 'geojson';
-import type { Map } from 'maplibre-gl';
 import fixture from '../test/fixtures/live.json';
 import type { Observation } from '../data/events';
 import { toObservation, type LiveResponse } from '../data/live';
@@ -13,7 +12,7 @@ const ids = (events: Observation[]) => new Set(events.map((event) => event.event
 
 describe('Arrivals', () => {
   const setData = vi.fn<(data: FeatureCollection) => void>();
-  const map = { getSource: () => ({ setData }) } as unknown as Map;
+  const drawing = { setData: (_source: string, data: FeatureCollection) => setData(data) };
   const none: ReadonlySet<string> = new Set();
   const drawn = () => setData.mock.calls.at(-1)?.[0].features.length ?? 0;
   beforeEach(() => {
@@ -23,7 +22,7 @@ describe('Arrivals', () => {
   afterEach(() => vi.useRealTimers());
 
   it('stays still on first load and when a poll brings nothing', () => {
-    const arrivals = new Arrivals(map, () => false, none);
+    const arrivals = new Arrivals(drawing, () => false, none);
     arrivals.update(records(50), none);
     arrivals.update(records(50), new Set());
     vi.advanceTimersByTime(5000);
@@ -31,7 +30,7 @@ describe('Arrivals', () => {
   });
   it('ripples at most eight records of a burst, then clears itself', () => {
     const burst = records(250);
-    new Arrivals(map, () => false, none).update(burst, ids(burst));
+    new Arrivals(drawing, () => false, none).update(burst, ids(burst));
     let most = 0;
     for (let t = 0; t < 6000; t += 50) {
       vi.advanceTimersByTime(50);
@@ -46,7 +45,7 @@ describe('Arrivals', () => {
   it('drops a ripple when its record is filtered out, and does not repeat a poll', () => {
     const burst = records(3);
     const newIds = ids(burst);
-    const arrivals = new Arrivals(map, () => false, none);
+    const arrivals = new Arrivals(drawing, () => false, none);
     arrivals.update(burst, newIds);
     vi.advanceTimersByTime(700);
     expect(drawn()).toBe(3);
@@ -60,9 +59,9 @@ describe('Arrivals', () => {
   });
   it('ignores records without a place, and everything under reduced motion', () => {
     const nowhere = records(3, { coordinates: null });
-    new Arrivals(map, () => false, none).update(nowhere, ids(nowhere));
+    new Arrivals(drawing, () => false, none).update(nowhere, ids(nowhere));
     const burst = records(3);
-    new Arrivals(map, () => true, none).update(burst, ids(burst));
+    new Arrivals(drawing, () => true, none).update(burst, ids(burst));
     vi.advanceTimersByTime(1000);
     expect(drawn()).toBe(0);
   });
