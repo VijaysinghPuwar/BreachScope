@@ -46,12 +46,7 @@ Both keys are free. Without its key a feed is listed as off.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    F["Public feeds"] -->|"only when due"| A["Go API on Vercel<br/>places addresses with DB-IP"]
-    A -->|"one snapshot"| C["CDN cache, 2 min"]
-    C -->|"poll every minute"| B["React, MapLibre, three.js"]
-```
+Public feeds → Go API on Vercel, which places addresses with DB-IP → CDN cache for 2 minutes → React, MapLibre and three.js in your browser, asking once a minute.
 
 - **Visitors never add load to the feeds.** Each feed has a minimum interval of 5 to 60 minutes, and everyone shares one cached snapshot.
 - **An unchanged snapshot is not sent again.** The API answers `304` and the page redraws nothing.
